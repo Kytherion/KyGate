@@ -847,7 +847,7 @@ What to know about the semantic cache ([architecture.md §3.4](architecture.md#3
 |---|---|---|---|
 | Users | 1 to a few dozen | Up to a few thousand | Tens of thousands to 100,000 and more |
 | Packaging | One binary, run in a terminal or in the background (`kygate service`), or one container; the Guard container is optional | Docker Compose or a small Kubernetes install | Helm chart across several availability zones |
-| Processes | 1, or 2 with the Guard | 2 gateways, 2 Guards, PostgreSQL, Valkey | Autoscaled gateway and Guard pools, separate control service and workers, clustered stores |
+| Processes | 1, or 2 with the Guard | 2 gateways, 2 Guards, PostgreSQL, Valkey | Autoscaled gateway and Guard pools, one control process, clustered stores |
 | Storage | Embedded: SQLite, exact and semantic cache in memory and on disk | PostgreSQL, Valkey | The same as Team, replicated; the master key in a key-management service with Enterprise |
 | Availability | Single process | Survives the loss of one instance | No single point of failure |
 | Provider keys | Environment variables or the command line | The same, or the console | The console or the admin API |
