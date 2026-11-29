@@ -41,7 +41,11 @@ func TestHardCheck(t *testing.T) {
 
 func TestRepeatWindow(t *testing.T) {
 	m := newMemory(1 << 20)
-	if m.Repeat("k", "fp", 0) || m.Repeat("k", "fp", 0) {
+	// Twice on purpose: the first call records the request, the second would
+	// see it as a quick repeat if the rule were on.
+	first := m.Repeat("k", "fp", 0)
+	second := m.Repeat("k", "fp", 0)
+	if first || second {
 		t.Fatal("a window of 0 switches the rule off")
 	}
 	w := 80 * time.Millisecond

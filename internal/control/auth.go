@@ -159,6 +159,7 @@ func (c *Console) startSession(w http.ResponseWriter, r *http.Request, email, ro
 	if err := c.Config.CreateSession(r.Context(), s); err != nil {
 		return err
 	}
+	// #nosec G124 -- Secure when the console is reached over HTTPS (secureCookies)
 	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
 		Secure: c.secureCookies(r), Expires: s.Expires})
 	return nil
@@ -203,7 +204,9 @@ func (c *Console) logout(w http.ResponseWriter, r *http.Request) {
 	if ck, err := r.Cookie(SessionCookie); err == nil {
 		c.Config.DeleteSession(r.Context(), identity.Hash(ck.Value))
 	}
-	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	// #nosec G124 -- Secure when the console is reached over HTTPS, like the cookie it removes
+	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		Secure: c.secureCookies(r), MaxAge: -1})
 	w.WriteHeader(204)
 }
 

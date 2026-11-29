@@ -402,11 +402,9 @@ func kindOf(p string, s, prev *shape, body map[string]any) []string {
 	lines := strings.Split(text, "\n")
 	var kinds []string
 	for i := range a {
-		raw := a[i] != b[i]
+		raw := true // a short text: one line
 		if rl, pl := s.lines[p], prev.lines[p]; len(rl) == len(a) && len(pl) == len(b) {
 			raw = rl[i] != pl[i]
-		} else {
-			raw = true // a short text: one line
 		}
 		if !raw {
 			continue

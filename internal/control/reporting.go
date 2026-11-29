@@ -53,7 +53,8 @@ type Console struct {
 	Static   fs.FS
 	ModelAPI string
 	// SCIM keeps provisioned users and groups (GV-2); nil turns /scim/v2 off.
-	SCIM   store.SCIMStore
+	SCIM store.SCIMStore
+	//lint:ignore U1000 the SCIM endpoints use it; they are in the Enterprise build
 	scimMu sync.Mutex // one SCIM change at a time
 }
 

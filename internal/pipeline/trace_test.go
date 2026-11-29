@@ -57,7 +57,7 @@ func TestTracesCarryMetadataOnly(t *testing.T) {
 	}
 	attrs := map[string]string{}
 	for _, kv := range req.Attributes() {
-		attrs[string(kv.Key)] = kv.Value.Emit()
+		attrs[string(kv.Key)] = kv.Value.String()
 	}
 	for k, want := range map[string]string{"kygate.outcome": "ok", "kygate.cache": "miss", "kygate.model.served": "gpt-4o-mini",
 		"kygate.connection": "openai", "kygate.findings": `["CREDIT_CARD:mask:1"]`, "http.response.status_code": "200"} {
@@ -68,7 +68,7 @@ func TestTracesCarryMetadataOnly(t *testing.T) {
 	all := fmt.Sprint(attrs)
 	for _, s := range rec.Ended() {
 		for _, kv := range s.Attributes() {
-			all += kv.Value.Emit()
+			all += kv.Value.String()
 		}
 	}
 	for _, secret := range []string{cardA, "4111111111111111", "Charge card", "You said", "[CREDIT_CARD_1]", "sk-openai-1"} {

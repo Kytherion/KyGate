@@ -111,7 +111,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	// so that later repeats can be served from the exact cache.
 	if cfg.Repeat > 0 {
 		for i := 0; i < cfg.Pool; i++ {
-			job := run.job(rand.New(rand.NewSource(cfg.Seed+int64(i))), i, false, true, i)
+			job := run.job(rand.New(rand.NewSource(cfg.Seed+int64(i))), i, false, true, i) // #nosec G404 -- seeded on purpose, so a load run can be repeated
 			if _, err := run.do(ctx, job); err != nil {
 				return nil, fmt.Errorf("priming the cache: %w", err)
 			}
@@ -130,7 +130,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		wg.Add(1)
 		go func(w int) {
 			defer wg.Done()
-			rng := rand.New(rand.NewSource(cfg.Seed + 1000003*int64(w+1)))
+			rng := rand.New(rand.NewSource(cfg.Seed + 1000003*int64(w+1))) // #nosec G404 -- seeded on purpose, so a load run can be repeated
 			if cfg.Ramp > 0 {
 				select {
 				case <-time.After(cfg.Ramp * time.Duration(w) / time.Duration(cfg.Concurrency)):
@@ -418,7 +418,7 @@ func cardNumber(rng *rand.Rand) string {
 		if i > 0 && i%4 == 0 {
 			b.WriteByte(' ')
 		}
-		b.WriteByte(byte('0' + v))
+		b.WriteByte(byte('0' + v)) // #nosec G115 -- v is one decimal digit
 	}
 	return b.String()
 }

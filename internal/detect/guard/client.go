@@ -362,7 +362,7 @@ func TransportFromEnv() (credentials.TransportCredentials, error) {
 		}
 		return insecure.NewCredentials(), nil
 	}
-	pem, err := os.ReadFile(ca)
+	pem, err := os.ReadFile(ca) // #nosec G304 G703 -- the CA file the operator named in KYGATE_GUARD_TLS_CA
 	if err != nil {
 		return nil, fmt.Errorf("KYGATE_GUARD_TLS_CA: %v", err)
 	}

@@ -505,7 +505,7 @@ func (c *Console) adminGetPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/yaml")
-	w.Write(data)
+	w.Write(data) // #nosec G705 -- YAML, never HTML: the console sends nosniff and its CSP (secure)
 }
 
 // adminPutPolicy validates a policy and writes it, keeping the previous

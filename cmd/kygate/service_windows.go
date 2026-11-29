@@ -89,7 +89,7 @@ func taskXML(cfg *serviceConfig, userID string) string {
 }
 
 func schtasks(args ...string) (string, error) {
-	out, err := exec.Command("schtasks", args...).CombinedOutput()
+	out, err := exec.Command("schtasks", args...).CombinedOutput() // #nosec G204 -- schtasks, with arguments KyGate builds
 	if err != nil {
 		return string(out), fmt.Errorf("schtasks %s: %s", args[0], strings.TrimSpace(string(out)))
 	}
@@ -105,7 +105,7 @@ func registerService(cfg *serviceConfig) error {
 	u16 := utf16.Encode([]rune(taskXML(cfg, u.Username)))
 	b := []byte{0xFF, 0xFE}
 	for _, c := range u16 {
-		b = append(b, byte(c), byte(c>>8))
+		b = append(b, byte(c), byte(c>>8)) // #nosec G115 -- the low and high byte of one UTF-16 code unit
 	}
 	f, err := os.CreateTemp("", "kygate-task-*.xml")
 	if err != nil {
@@ -154,7 +154,7 @@ func stopService(cfg *serviceConfig) error {
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(pid)).Run()
+	exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(pid)).Run() // #nosec G204 -- taskkill, on the process ID KyGate recorded
 	os.Remove(cfg.path(serviceStopFile))
 	os.Remove(cfg.path(servicePIDFile))
 	return nil
@@ -181,7 +181,7 @@ func supervisorPID(cfg *serviceConfig) (int, bool) {
 // processAlive checks the PID and the image name, so that a reused PID is
 // not taken for KyGate.
 func processAlive(pid int, exe string) bool {
-	out, err := exec.Command("tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH").Output()
+	out, err := exec.Command("tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH").Output() // #nosec G204 -- tasklist, filtered by a process ID
 	if err != nil {
 		return false
 	}
@@ -200,7 +200,7 @@ func runService(cfg *serviceConfig) error {
 		return nil
 	}
 	start := func(flags uint32) error {
-		cmd := exec.Command(cfg.Exe, "service", "supervise", "--data-dir", cfg.DataDir)
+		cmd := exec.Command(cfg.Exe, "service", "supervise", "--data-dir", cfg.DataDir) // #nosec G204 -- KyGate's own executable, recorded at install
 		cmd.SysProcAttr = hidden(flags)
 		if err := cmd.Start(); err != nil {
 			return err
@@ -254,7 +254,7 @@ func superviseService(cfg *serviceConfig) error {
 		if stopRequested() {
 			break
 		}
-		cmd := exec.Command(cfg.Exe, args...)
+		cmd := exec.Command(cfg.Exe, args...) // #nosec G204 -- KyGate's own executable, recorded at install
 		cmd.Env = envList
 		cmd.SysProcAttr = hidden(createNoWindow)
 		began := time.Now()
@@ -291,7 +291,7 @@ func superviseGuard(cfg *serviceConfig, stopRequested func() bool, logf func(str
 	defer glog.Close()
 	backoff := time.Second
 	for !stopRequested() {
-		cmd := exec.Command(cfg.GuardCmd[0], cfg.GuardCmd[1:]...)
+		cmd := exec.Command(cfg.GuardCmd[0], cfg.GuardCmd[1:]...) // #nosec G204 -- the Guard command given at install
 		cmd.Stdout, cmd.Stderr = glog, glog
 		cmd.SysProcAttr = hidden(createNoWindow)
 		began := time.Now()
@@ -335,7 +335,7 @@ func superviseGuard(cfg *serviceConfig, stopRequested func() bool, logf func(str
 func exitReason(err error) string {
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
-		if code := ee.ExitCode(); code != -1 && uint32(code) != 0xFFFFFFFF {
+		if code := ee.ExitCode(); code != -1 && uint32(code) != 0xFFFFFFFF { // #nosec G115 -- a Windows exit code is 32 bits: the same bits, compared
 			return fmt.Sprintf("exit code %d", code)
 		}
 		return "it was ended from outside"
@@ -350,7 +350,7 @@ func exitReason(err error) string {
 // machine, so that a process started by the system also sees it.
 func persistentEnv(name string) bool {
 	for _, key := range []string{`HKCU\Environment`, `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`} {
-		if exec.Command("reg", "query", key, "/v", name).Run() == nil {
+		if exec.Command("reg", "query", key, "/v", name).Run() == nil { // #nosec G204 -- reg query, on two fixed registry keys
 			return true
 		}
 	}

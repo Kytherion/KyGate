@@ -111,7 +111,8 @@ func TestLevelFilesAndTheHolder(t *testing.T) {
 	if h.For("finance", "", "").ActionFor("EMAIL") != Block || h.For("sales", "", "") != h.Current() {
 		t.Fatal("finance gets its file; a team without one gets the organization's policy")
 	}
-	if h.For("finance", "", "") != h.For("finance", "", "") {
+	// The same pointer from two calls: the merged policy is kept, not rebuilt.
+	if first, second := h.For("finance", "", ""), h.For("finance", "", ""); first != second {
 		t.Fatal("effective policies are kept, not merged per request")
 	}
 	// An invalid edit keeps the last good version.

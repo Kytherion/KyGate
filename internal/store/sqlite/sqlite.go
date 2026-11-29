@@ -652,6 +652,7 @@ func (d *DB) GroupBy(ctx context.Context, r store.Range, by string) ([]store.Gro
 	if by == "day" || by == "hour" {
 		order = "1"
 	}
+	// #nosec G202 -- expr and order come from the fixed cases above; values are placeholders
 	rows, err := d.db.QueryContext(ctx, `SELECT `+expr+`, `+totalsCols+` FROM events WHERE ts >= ? AND ts < ? AND (? = '' OR team_name = ?) GROUP BY 1 ORDER BY `+order,
 		r.From.UnixMilli(), r.To.UnixMilli(), r.Team, r.Team)
 	if err != nil {
@@ -765,6 +766,7 @@ func (d *DB) Security(ctx context.Context, r store.Range, by string) ([]store.Se
 	threat := has(typ + ` IN (` + in + `)`)
 	changed := has(isOutput + ` AND json_extract(f.value, '$.action') IN ('remove', 'block') AND json_extract(f.value, '$.applied')`)
 	outAlert := has(isOutput + ` AND json_extract(f.value, '$.action') = 'alert'`)
+	// #nosec G202 -- fixed SQL text built in this function; values are placeholders
 	q := `SELECT ` + expr + `, COUNT(*),
 		SUM(CASE WHEN ` + data + ` THEN 1 ELSE 0 END),
 		SUM(CASE WHEN ` + threat + ` THEN 1 ELSE 0 END),
@@ -893,7 +895,7 @@ func (d *DB) ListEvents(ctx context.Context, f store.EventFilter) ([]store.Event
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	q += ` ORDER BY ts DESC LIMIT ` + strconv.Itoa(limit)
+	q += ` ORDER BY ts DESC LIMIT ` + strconv.Itoa(limit) // #nosec G202 -- a number from 1 to 500
 	rows, err := d.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -958,7 +960,7 @@ func (d *DB) PurgeEvents(ctx context.Context, f store.PurgeFilter) (int64, error
 		return 0, store.ErrEmptyPurge
 	}
 	where, args := f.Where()
-	q := `DELETE FROM events WHERE ` + where
+	q := `DELETE FROM events WHERE ` + where // #nosec G202 -- PurgeFilter.Where: fixed conditions, values are placeholders
 	if f.PayloadsOnly {
 		q = `UPDATE events SET payload = NULL WHERE ` + where
 	}
@@ -1073,6 +1075,7 @@ func (d *DB) UnsealedAdmin(ctx context.Context, limit int) ([]store.AdminAction,
 }
 
 func (d *DB) adminRows(ctx context.Context, where string, args ...any) ([]store.AdminAction, error) {
+	// #nosec G202 -- where is fixed text from this file; values are placeholders
 	rows, err := d.db.QueryContext(ctx, `SELECT id, ts, actor, action, target, COALESCE(detail, ''), COALESCE(data, '') FROM admin_actions `+where, args...)
 	if err != nil {
 		return nil, err
@@ -1170,7 +1173,7 @@ func (d *DB) GetEvents(ctx context.Context, ids []string) (map[string]store.Even
 		for j, id := range batch {
 			args[j] = id
 		}
-		rows, err := d.db.QueryContext(ctx, `SELECT `+eventCols+` FROM events WHERE id IN (`+inList(len(batch))+`)`, args...)
+		rows, err := d.db.QueryContext(ctx, `SELECT `+eventCols+` FROM events WHERE id IN (`+inList(len(batch))+`)`, args...) // #nosec G202 -- fixed columns and placeholders
 		if err != nil {
 			return nil, err
 		}
