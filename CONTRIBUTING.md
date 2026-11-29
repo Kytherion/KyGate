@@ -15,7 +15,14 @@ GOOS=linux go vet ./cmd/...       # the background-service code differs per oper
 cd guard && python -m pytest -q   # the Guard, in its own environment (guard/README.md)
 ```
 
-CI runs the same steps ([.github/workflows/ci.yml](.github/workflows/ci.yml)). To try a change by hand, run `kygate serve --data-dir /tmp/kg` with a provider key in the environment; the data directory is created on the first start, which prints a virtual key and an admin token once. Use a scratch `--data-dir`, and with `kygate service install` also a scratch `--name` and other ports, so that a test never touches a real installation. The commands are described in [docs/deployment.md](docs/deployment.md).
+CI runs the same steps ([.github/workflows/ci.yml](.github/workflows/ci.yml)), and also:
+
+- **The PostgreSQL driver's tests**, against a `postgres:17-alpine` service. They skip unless `KYGATE_TEST_POSTGRES_URL` names a server they may fill and empty; the comment at the top of `internal/store/postgres/postgres_test.go` shows how to start one with Docker.
+- **The race detector:** `go test -race -short ./...`. It needs cgo, so a C compiler. Under `-race` the load tests in `eval/load` check every answer but only log their latency and memory gates.
+- **Static analysis:** `staticcheck ./...` (its checks are in `staticcheck.conf`) and `gosec -exclude-generated -exclude=G104,G304 ./...`. Fix a finding, or, once reviewed, mark it `// #nosec G… -- reason` on its line.
+- **The Helm chart:** `helm lint --strict` and `helm template` on `deploy/helm/kygate`, with the values of a trial and of production setups.
+
+To try a change by hand, run `kygate serve --data-dir /tmp/kg` with a provider key in the environment; the data directory is created on the first start, which prints a virtual key and an admin token once. Use a scratch `--data-dir`, and with `kygate service install` also a scratch `--name` and other ports, so that a test never touches a real installation. The commands are described in [docs/deployment.md](docs/deployment.md).
 
 ## Editions
 
