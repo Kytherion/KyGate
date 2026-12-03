@@ -121,7 +121,7 @@ func unwrapMasterKey(raw []byte, where string) ([]byte, string, error) {
 // WriteWrapped writes master.key.wrapped, readable only by its owner.
 func WriteWrapped(dataDir string, wk WrappedKey) error {
 	b, _ := json.MarshalIndent(wk, "", "  ")
-	return os.WriteFile(filepath.Join(dataDir, MasterKeyWrappedFile), append(b, '\n'), 0o600)
+	return os.WriteFile(filepath.Join(dataDir, MasterKeyWrappedFile), append(b, '\n'), 0o600) // #nosec G703 -- in the data directory the operator chose
 }
 
 // LoadMasterKey reads the master key: from the environment; or wrapped by a

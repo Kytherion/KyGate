@@ -3,7 +3,7 @@ package postgres
 // These tests need a PostgreSQL server: set KYGATE_TEST_POSTGRES_URL to a
 // database KyGate may fill and empty, for example
 //
-//	docker run -d --name kygate-pg -e POSTGRES_PASSWORD=test -p 55432:5432 pgvector/pgvector:pg17
+//	docker run -d --name kygate-pg -e POSTGRES_PASSWORD=test -p 55432:5432 postgres:17-alpine
 //	KYGATE_TEST_POSTGRES_URL=postgres://postgres:test@127.0.0.1:55432/postgres?sslmode=disable go test ./internal/store/postgres/
 //
 // Without it they are skipped.

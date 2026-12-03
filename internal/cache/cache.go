@@ -45,7 +45,7 @@ func Fingerprint(key []byte, parts ...[]byte) string {
 		var n [8]byte
 		l := len(p)
 		for i := 0; i < 8; i++ {
-			n[i] = byte(l >> (8 * i))
+			n[i] = byte(l >> (8 * i)) // #nosec G115 -- the length's bytes, little-endian
 		}
 		m.Write(n[:])
 		m.Write(p)

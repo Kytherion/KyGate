@@ -91,7 +91,7 @@ func (f FileDocs) Put(id string, data []byte, _ string) error {
 		mode = st.Mode().Perm()
 	}
 	if old, err := os.ReadFile(path); err == nil {
-		if err := os.WriteFile(path+".bak", old, 0o600); err != nil {
+		if err := os.WriteFile(path+".bak", old, 0o600); err != nil { // #nosec G703 -- next to the policy file the operator named
 			return err
 		}
 	}

@@ -100,6 +100,8 @@ func (k Keys) EntryHash(e store.LedgerEntry) string {
 
 // eventScope is the metadata a verification needs to tell which purge
 // removed an event: never a value.
+//
+//lint:ignore U1000 the sealer and verification use it; they are in the Enterprise build
 type eventScope struct {
 	Key     string `json:"k,omitempty"`
 	Team    string `json:"t,omitempty"`

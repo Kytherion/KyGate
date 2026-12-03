@@ -86,7 +86,7 @@ WantedBy=default.target
 }
 
 func systemctl(args ...string) (string, error) {
-	out, err := exec.Command("systemctl", append([]string{"--user"}, args...)...).CombinedOutput()
+	out, err := exec.Command("systemctl", append([]string{"--user"}, args...)...).CombinedOutput() // #nosec G204 -- systemctl --user, with arguments KyGate builds
 	if err != nil {
 		return string(out), fmt.Errorf("systemctl --user %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
 	}
@@ -98,15 +98,15 @@ func registerService(cfg *serviceConfig) error {
 		return fmt.Errorf("this system has no systemd; run 'kygate serve' under your own service manager")
 	}
 	p := unitPath(cfg.Name)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil { // #nosec G301 -- the user's systemd unit directory, readable as usual
 		return err
 	}
-	if err := os.WriteFile(p, []byte(unitFile(cfg)), 0o644); err != nil {
+	if err := os.WriteFile(p, []byte(unitFile(cfg)), 0o644); err != nil { // #nosec G306 -- a unit file holds no secret (never a provider key)
 		return err
 	}
 	gp := unitPath(guardUnitName(cfg))
 	if len(cfg.GuardCmd) > 0 {
-		if err := os.WriteFile(gp, []byte(guardUnitFile(cfg)), 0o644); err != nil {
+		if err := os.WriteFile(gp, []byte(guardUnitFile(cfg)), 0o644); err != nil { // #nosec G306 -- a unit file holds no secret (never a provider key)
 			return err
 		}
 	} else {
@@ -123,7 +123,8 @@ func registerService(cfg *serviceConfig) error {
 			return err
 		}
 	}
-	if out, err := exec.Command("loginctl", "show-user", os.Getenv("USER"), "--property=Linger").Output(); err == nil && strings.TrimSpace(string(out)) == "Linger=no" {
+	out, err := exec.Command("loginctl", "show-user", os.Getenv("USER"), "--property=Linger").Output() // #nosec G204 G702 -- loginctl, without a shell: the user name is one argument
+	if err == nil && strings.TrimSpace(string(out)) == "Linger=no" {
 		fmt.Println("To start KyGate at boot and keep it running after you log out, run once: loginctl enable-linger " + os.Getenv("USER"))
 	}
 	return nil
@@ -163,7 +164,7 @@ func stopService(cfg *serviceConfig) error {
 }
 
 func serviceState(cfg *serviceConfig) (registered, running bool) {
-	out, _ := exec.Command("systemctl", "--user", "is-active", cfg.Name).Output()
+	out, _ := exec.Command("systemctl", "--user", "is-active", cfg.Name).Output() // #nosec G204 -- systemctl --user, on the service's own name
 	return fileExists(unitPath(cfg.Name)), strings.TrimSpace(string(out)) == "active"
 }
 

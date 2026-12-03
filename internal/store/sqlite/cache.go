@@ -260,7 +260,7 @@ func (c *CacheDB) PurgeSemantic(ctx context.Context, label string) (int64, error
 }
 
 func (c *CacheDB) purge(ctx context.Context, table, label string) (int64, error) {
-	q, args := `DELETE FROM `+table, []any{}
+	q, args := `DELETE FROM `+table, []any{} // #nosec G202 -- table is a name from this file, never input
 	if label != "" {
 		q, args = q+` WHERE instr(labels, ?) > 0`, []any{" " + label + " "}
 	}

@@ -398,7 +398,12 @@ func TestMaskingMakesTheCacheShareable(t *testing.T) {
 
 	// The same hit, streamed: the cache serves either form.
 	resp, body = h.post("/v1/chat/completions", h.keyB, chat("Charge card "+cardB+" again", true), "X-Test", "1")
-	_ = resp
+	if resp.Header.Get("X-KyGate-Cache") != "hit" {
+		t.Fatalf("want a streamed cache hit, got %q", resp.Header.Get("X-KyGate-Cache"))
+	}
+	if got := streamText(t, body, false); got != "You said: Charge card "+cardB+" again" {
+		t.Fatalf("B's streamed hit must carry B's card: %q", got)
+	}
 	evs := h.events()
 	if len(evs) != 3 {
 		t.Fatalf("want 3 events, got %d", len(evs))

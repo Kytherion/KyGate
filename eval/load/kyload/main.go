@@ -65,7 +65,7 @@ func standinCmd(args []string) {
 	fs.DurationVar(&p.ChunkGap, "chunk-gap", 25*time.Millisecond, "wait between pieces of a streamed answer")
 	fs.IntVar(&p.Filler, "filler", 40, "words after the echo in each answer")
 	fs.Parse(args)
-	srv := &http.Server{Addr: *listen, Handler: p}
+	srv := &http.Server{Addr: *listen, Handler: p, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		t := time.NewTicker(10 * time.Second)
 		last := int64(0)

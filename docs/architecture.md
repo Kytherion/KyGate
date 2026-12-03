@@ -684,7 +684,7 @@ Every request produces one event: who (organization, team, user, key), what (mod
 | Packaging | One binary, run in a terminal or in the background (`kygate service`), or one container; the Guard container is optional | Docker Compose or a small Kubernetes install | Helm chart across several availability zones |
 | Processes | 1, or 2 with the Guard | 2 gateways, 2 Guards, PostgreSQL, Valkey | Autoscaled gateway and Guard pools, separate control service, clustered stores |
 | Storage | Embedded: SQLite, exact and semantic cache in memory and on disk | PostgreSQL, Valkey | The same as Team, replicated; the master key in a key-management service |
-| Availability | Single process | Survives the loss of one instance | No single point of failure |
+| Availability | Single process | Survives the loss of one instance | No single point of failure on the model API; the one control process (console, admin API) is restarted by Kubernetes while the gateways keep serving |
 | Provider keys | Environment variables or the command line | The same, or the console | The console or the admin API |
 | Console | A local page served by the same process, behind the admin token | Served by the control role, with single sign-on and roles | The same, with fleet and audit views |
 

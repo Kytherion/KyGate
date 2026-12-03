@@ -159,14 +159,25 @@ func (c *Console) startSession(w http.ResponseWriter, r *http.Request, email, ro
 	if err := c.Config.CreateSession(r.Context(), s); err != nil {
 		return err
 	}
-	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, // #nosec G124 -- Secure whenever the browser reached the console over HTTPS (secureCookies)
 		Secure: c.secureCookies(r), Expires: s.Expires})
 	return nil
 }
 
-// secureCookies: Secure when the console is reached over HTTPS.
+// secureCookies: Secure when the browser reached the console over HTTPS:
+// directly, through a front that ends TLS and says so in X-Forwarded-Proto,
+// or with single sign-on returning to an https address. The header can only
+// add Secure, never remove it, so a client that forges it only keeps its own
+// cookie off plain HTTP.
 func (c *Console) secureCookies(r *http.Request) bool {
-	return r.TLS != nil || strings.HasPrefix(c.ssoRedirect(), "https://")
+	return r.TLS != nil || forwardedHTTPS(r) || strings.HasPrefix(c.ssoRedirect(), "https://")
+}
+
+// forwardedHTTPS: a front says the browser used HTTPS. Behind several fronts,
+// the first value is the one the browser reached.
+func forwardedHTTPS(r *http.Request) bool {
+	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
 }
 
 func (c *Console) ssoRedirect() string { return c.SSO.redirectURL() }
@@ -203,7 +214,8 @@ func (c *Console) logout(w http.ResponseWriter, r *http.Request) {
 	if ck, err := r.Cookie(SessionCookie); err == nil {
 		c.Config.DeleteSession(r.Context(), identity.Hash(ck.Value))
 	}
-	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, // #nosec G124 -- Secure like the cookie it removes (secureCookies)
+		Secure: c.secureCookies(r), MaxAge: -1})
 	w.WriteHeader(204)
 }
 

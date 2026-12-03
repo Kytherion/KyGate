@@ -287,7 +287,7 @@ func (r *Registry) Order(pool []*Connection, conversation string) []*Connection 
 	}
 	if len(first) == 0 && len(ready) > 1 && conversation != "" {
 		// Spread new conversations across keys with a stable choice.
-		h := fnv(conversation) % uint32(len(ready))
+		h := fnv(conversation) % uint32(len(ready)) // #nosec G115 -- the number of one provider's keys
 		ready = append(ready[h:], ready[:h]...)
 	}
 	return append(append(first, ready...), cooling...)

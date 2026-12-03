@@ -136,7 +136,7 @@ func encodeEntry(r store.CacheRecord) []byte {
 	b := make([]byte, 0, 10+len(r.OrgID)+len(r.Sealed))
 	b = append(b, entryVersion)
 	b = binary.BigEndian.AppendUint64(b, uint64(r.Expires.UnixMilli()))
-	b = append(b, byte(len(r.OrgID)))
+	b = append(b, byte(len(r.OrgID))) // #nosec G115 -- PutEntries skips an organization ID longer than 255 bytes
 	b = append(b, r.OrgID...)
 	return append(b, r.Sealed...)
 }
@@ -146,7 +146,7 @@ func decodeEntry(key string, b []byte) (store.CacheRecord, error) {
 		return store.CacheRecord{}, fmt.Errorf("cache entry %s: unknown format", key)
 	}
 	n := int(b[9])
-	return store.CacheRecord{Key: key, Expires: time.UnixMilli(int64(binary.BigEndian.Uint64(b[1:9]))), OrgID: string(b[10 : 10+n]), Sealed: b[10+n:]}, nil
+	return store.CacheRecord{Key: key, Expires: time.UnixMilli(int64(binary.BigEndian.Uint64(b[1:9]))), OrgID: string(b[10 : 10+n]), Sealed: b[10+n:]}, nil // #nosec G115 -- the expiry encodeEntry wrote, a Unix time
 }
 
 func (s *Cache) GetEntry(ctx context.Context, key string) (store.CacheRecord, error) {

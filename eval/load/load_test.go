@@ -49,6 +49,18 @@ const (
 	minRPS            = 300                   // mixed traffic, one process, instant provider
 )
 
+// gate fails a test that is past a latency, memory, or throughput gate. Under
+// the race detector, which slows code several times and adds memory, it only
+// logs: the run still checks every answer.
+func gate(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if raceDetector {
+		t.Logf("not gated under the race detector: "+format, args...)
+		return
+	}
+	t.Errorf(format, args...)
+}
+
 type gateway struct {
 	url   string
 	key   string
@@ -196,7 +208,7 @@ func TestGatewayOverhead(t *testing.T) {
 	got := p95(ov)
 	t.Logf("gateway overhead p95 %s (median %s) over %d model calls; client latency %s", got, ov[len(ov)/2], len(ov), res.MissLatency)
 	if got > targetOverheadP95*ciSlack {
-		t.Errorf("gateway overhead p95 %s, target %s (gate %s)", got, targetOverheadP95, targetOverheadP95*ciSlack)
+		gate(t, "gateway overhead p95 %s, target %s (gate %s)", got, targetOverheadP95, targetOverheadP95*ciSlack)
 	}
 }
 
@@ -210,7 +222,7 @@ func TestCacheHitTimeToFirstByte(t *testing.T) {
 	}
 	t.Logf("cache hit time to first byte %s", res.HitTTFB)
 	if res.HitTTFB.P95 > targetHitTTFBP95*ciSlack {
-		t.Errorf("cache hit time to first byte p95 %s, target %s (gate %s)", res.HitTTFB.P95, targetHitTTFBP95, targetHitTTFBP95*ciSlack)
+		gate(t, "cache hit time to first byte p95 %s, target %s (gate %s)", res.HitTTFB.P95, targetHitTTFBP95, targetHitTTFBP95*ciSlack)
 	}
 }
 
@@ -280,7 +292,7 @@ func TestManyOpenStreams(t *testing.T) {
 		t.Fatalf("%d streams, %d errors: %v", res.Requests, res.Errors, res.Samples)
 	}
 	if perStream > maxBytesPerStream {
-		t.Errorf("an open stream costs the gateway %d KB, gate %d KB", perStream>>10, maxBytesPerStream>>10)
+		gate(t, "an open stream costs the gateway %d KB, gate %d KB", perStream>>10, maxBytesPerStream>>10)
 	}
 }
 
@@ -291,6 +303,6 @@ func TestMixedThroughput(t *testing.T) {
 	res := mustRun(t, run.Config{URL: g.url, Key: g.key, Model: "gpt-4o-mini", Concurrency: 64, Requests: 4000, Repeat: 0.5, Stream: 0.2, Sensitive: 0.5, Seed: 4, Client: client(64)})
 	t.Logf("%d requests in %s: %.0f per second, %d cache hits; latency %s", res.Requests, res.Elapsed.Round(time.Millisecond), res.RPS, res.Hits, res.Latency)
 	if res.RPS < minRPS {
-		t.Errorf("%.0f requests per second, gate %d", res.RPS, minRPS)
+		gate(t, "%.0f requests per second, gate %d", res.RPS, minRPS)
 	}
 }
