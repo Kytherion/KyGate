@@ -146,8 +146,7 @@ func decodeEntry(key string, b []byte) (store.CacheRecord, error) {
 		return store.CacheRecord{}, fmt.Errorf("cache entry %s: unknown format", key)
 	}
 	n := int(b[9])
-	// #nosec G115 -- the expiry encodeEntry wrote, a Unix time
-	return store.CacheRecord{Key: key, Expires: time.UnixMilli(int64(binary.BigEndian.Uint64(b[1:9]))), OrgID: string(b[10 : 10+n]), Sealed: b[10+n:]}, nil
+	return store.CacheRecord{Key: key, Expires: time.UnixMilli(int64(binary.BigEndian.Uint64(b[1:9]))), OrgID: string(b[10 : 10+n]), Sealed: b[10+n:]}, nil // #nosec G115 -- the expiry encodeEntry wrote, a Unix time
 }
 
 func (s *Cache) GetEntry(ctx context.Context, key string) (store.CacheRecord, error) {

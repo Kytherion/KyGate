@@ -149,7 +149,7 @@ kygate provider remove anthropic
 
 The console is the same web app in every profile, embedded in the binary. Details: [architecture.md §3.8](architecture.md#38-the-console).
 
-Open `http://127.0.0.1:4001`, or the address shown in the start banner and in `kygate service status`, and paste the admin token. The browser keeps the token for that tab only, so a new tab asks for it again. Lost it? Run `kygate admin-token reset`.
+Open `http://127.0.0.1:4001`, or the address shown in the start banner and in `kygate service status`, and paste the admin token. The sign-in lasts 12 hours in that browser, in every tab; **Sign out** ends it. Lost the token? Run `kygate admin-token reset`.
 
 | Page | Shows |
 |---|---|
@@ -163,6 +163,7 @@ Open `http://127.0.0.1:4001`, or the address shown in the start banner and in `k
 - **Time range and refresh:** choose the last 24 hours, 7, 30, or 90 days at the top right, and select Refresh. A request appears about one second after it is served.
 - It is served on its own port, apart from the model API, so the model API can be opened to applications without opening administration.
 - In Solo it listens on the local machine only, unless configured otherwise, and asks for the admin token.
+- **Behind HTTPS:** the console marks its session cookie Secure when the browser reached it over HTTPS. A front that ends TLS before the console (a Kubernetes ingress, Caddy, a load balancer) must say so with the header `X-Forwarded-Proto: https`. Most send it already; with plain nginx ending TLS, add `proxy_set_header X-Forwarded-Proto $scheme;`, and with nginx behind another front that ends TLS, pass the header on with `proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;`. If signing in over `http://` brings the sign-in page back, your front says HTTPS while the browser is not using it: open the console with `https://`.
 - The admin token opens it as the administrator: the **Administration** page manages teams, projects, virtual keys, provider keys, policies, and data handling, and every change is recorded. In the Enterprise edition, people also sign in with single sign-on, each limited by their role ([Single sign-on and roles](#single-sign-on-and-roles)).
 - It reads its reports from SQLite in Solo, and PostgreSQL in Team and Enterprise.
 - It never displays provider keys, real values, or unmasked text.
@@ -849,7 +850,7 @@ What to know about the semantic cache ([architecture.md §3.4](architecture.md#3
 | Packaging | One binary, run in a terminal or in the background (`kygate service`), or one container; the Guard container is optional | Docker Compose or a small Kubernetes install | Helm chart across several availability zones |
 | Processes | 1, or 2 with the Guard | 2 gateways, 2 Guards, PostgreSQL, Valkey | Autoscaled gateway and Guard pools, one control process, clustered stores |
 | Storage | Embedded: SQLite, exact and semantic cache in memory and on disk | PostgreSQL, Valkey | The same as Team, replicated; the master key in a key-management service with Enterprise |
-| Availability | Single process | Survives the loss of one instance | No single point of failure |
+| Availability | Single process | Survives the loss of one instance | No single point of failure on the model API; the one control process (console, admin API) is restarted by Kubernetes while the gateways keep serving |
 | Provider keys | Environment variables or the command line | The same, or the console | The console or the admin API |
 | Console | A local page served by the same process, behind the admin token | Served by the control role; single sign-on and roles with Enterprise | The same, with the fleet view; audit integrity with Enterprise |
 | Files | `deploy/compose/solo/` | `deploy/compose/team/` | `deploy/helm/kygate/` |

@@ -123,8 +123,8 @@ func registerService(cfg *serviceConfig) error {
 			return err
 		}
 	}
-	// #nosec G204 G702 -- loginctl, without a shell: the user name is one argument
-	if out, err := exec.Command("loginctl", "show-user", os.Getenv("USER"), "--property=Linger").Output(); err == nil && strings.TrimSpace(string(out)) == "Linger=no" {
+	out, err := exec.Command("loginctl", "show-user", os.Getenv("USER"), "--property=Linger").Output() // #nosec G204 G702 -- loginctl, without a shell: the user name is one argument
+	if err == nil && strings.TrimSpace(string(out)) == "Linger=no" {
 		fmt.Println("To start KyGate at boot and keep it running after you log out, run once: loginctl enable-linger " + os.Getenv("USER"))
 	}
 	return nil

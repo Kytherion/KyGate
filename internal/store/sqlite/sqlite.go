@@ -652,8 +652,7 @@ func (d *DB) GroupBy(ctx context.Context, r store.Range, by string) ([]store.Gro
 	if by == "day" || by == "hour" {
 		order = "1"
 	}
-	// #nosec G202 -- expr and order come from the fixed cases above; values are placeholders
-	rows, err := d.db.QueryContext(ctx, `SELECT `+expr+`, `+totalsCols+` FROM events WHERE ts >= ? AND ts < ? AND (? = '' OR team_name = ?) GROUP BY 1 ORDER BY `+order,
+	rows, err := d.db.QueryContext(ctx, `SELECT `+expr+`, `+totalsCols+` FROM events WHERE ts >= ? AND ts < ? AND (? = '' OR team_name = ?) GROUP BY 1 ORDER BY `+order, // #nosec G202 -- expr and order come from the fixed cases above; values are placeholders
 		r.From.UnixMilli(), r.To.UnixMilli(), r.Team, r.Team)
 	if err != nil {
 		return nil, err
@@ -1075,8 +1074,7 @@ func (d *DB) UnsealedAdmin(ctx context.Context, limit int) ([]store.AdminAction,
 }
 
 func (d *DB) adminRows(ctx context.Context, where string, args ...any) ([]store.AdminAction, error) {
-	// #nosec G202 -- where is fixed text from this file; values are placeholders
-	rows, err := d.db.QueryContext(ctx, `SELECT id, ts, actor, action, target, COALESCE(detail, ''), COALESCE(data, '') FROM admin_actions `+where, args...)
+	rows, err := d.db.QueryContext(ctx, `SELECT id, ts, actor, action, target, COALESCE(detail, ''), COALESCE(data, '') FROM admin_actions `+where, args...) // #nosec G202 -- where is fixed text from this file; values are placeholders
 	if err != nil {
 		return nil, err
 	}
