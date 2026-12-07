@@ -1,0 +1,4 @@
+# Text files are checked out with LF on every system, as the repository stores
+# them. The policy files that tests and the binary embed must match byte for
+# byte, and gofmt expects LF. Git still detects binary files by itself.
+* text=auto eol=lf
