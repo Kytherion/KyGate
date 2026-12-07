@@ -85,6 +85,16 @@ type Gateway struct {
 	Metrics   *telemetry.Registry
 	Logf      func(format string, a ...any)
 	Version   string
+
+	// KeysInFlight counts each key's requests in flight, for the policy's
+	// rate_limits concurrent_requests (OP-5); nil: no cap per key.
+	KeysInFlight *limits.InFlight
+	// MaxBody is the largest request body accepted, in bytes; 0:
+	// limits.DefaultMaxBodyBytes.
+	MaxBody int64
+	// BodyBudget bounds the request-body bytes held by every request
+	// together; nil: no bound.
+	BodyBudget *limits.Bytes
 }
 
 // Handler returns the HTTP handler of the model API.
@@ -260,24 +270,47 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.F
 		return
 	}
 	defer g.Limit.Release()
+	release, ok := g.concurrentRequest(sc)
+	if !ok {
+		return
+	}
+	defer release()
 	if !g.rateRequest(sc) || !g.rateUser(sc) {
 		return
 	}
 	sc.st.mark("limits")
 
 	// 1 Ingress. The body has a read deadline of its own: the server has no
-	// read timeout, because a streamed answer can last many minutes.
+	// read timeout, because a streamed answer can last many minutes. A body
+	// declared too large is refused unread; the bytes of the others are held
+	// in the gateway's body budget until the request ends.
+	maxBody := g.maxBody()
+	if r.ContentLength > maxBody {
+		sc.fail(413, "client_error", "request_too_large", tooLarge(maxBody))
+		return
+	}
 	rc := http.NewResponseController(w)
 	rc.SetReadDeadline(time.Now().Add(bodyReadTimeout))
-	r.Body = http.MaxBytesReader(w, r.Body, limits.MaxBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	if g.BodyBudget != nil {
+		held, err := limits.Hold(r.Body, g.BodyBudget, r.ContentLength)
+		defer held.Release()
+		if err != nil {
+			g.bodyBudgetFull(sc)
+			return
+		}
+		r.Body = held
+	}
 	body, err := ingress.Decode(r.Body)
 	rc.SetReadDeadline(time.Time{})
 	if err != nil {
 		var mbe *http.MaxBytesError
 		var ne net.Error
 		switch {
+		case errors.Is(err, limits.ErrBodyBudget):
+			g.bodyBudgetFull(sc)
 		case errors.As(err, &mbe):
-			sc.fail(413, "client_error", "request_too_large", fmt.Sprintf("The request is larger than %d MB.", limits.MaxBodyBytes>>20))
+			sc.fail(413, "client_error", "request_too_large", tooLarge(maxBody))
 		case errors.As(err, &ne) && ne.Timeout():
 			sc.fail(408, "client_error", "request_timeout", fmt.Sprintf("KyGate did not receive the whole request within %s.", bodyReadTimeout))
 		default:

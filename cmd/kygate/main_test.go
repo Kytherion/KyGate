@@ -49,3 +49,26 @@ func TestCommandFlagsDoNotClash(t *testing.T) {
 		}()
 	}
 }
+
+// Body limits that could never accept a request are refused at start.
+func TestCheckBodyLimits(t *testing.T) {
+	for _, c := range []struct {
+		body, budget int
+		ok           bool
+	}{
+		{32, 1024, true}, {32, 32, true}, {32, 0, true}, {1, 0, true},
+		{0, 1024, false}, {32, 31, false}, {32, -1, false},
+	} {
+		if err := checkBodyLimits(c.body, c.budget); (err == nil) != c.ok {
+			t.Errorf("--max-body-mb %d --max-body-inflight-mb %d: %v", c.body, c.budget, err)
+		}
+	}
+	t.Setenv("KYGATE_MAX_BODY_MB", "8")
+	if n := envInt("KYGATE_MAX_BODY_MB", 32); n != 8 {
+		t.Fatalf("%d", n)
+	}
+	t.Setenv("KYGATE_MAX_BODY_MB", "eight")
+	if n := envInt("KYGATE_MAX_BODY_MB", 32); n != 32 {
+		t.Fatalf("an invalid value keeps the default: %d", n)
+	}
+}
