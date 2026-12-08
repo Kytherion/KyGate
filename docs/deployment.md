@@ -493,10 +493,10 @@ budgets:
   at_hard: reject
   on_counters_unavailable: last_known   # last_known | refuse: when the shared counters are down (Team)
 rate_limits:
-  per_key: { requests_per_minute: 60, tokens_per_minute: 200000 }
+  per_key: { requests_per_minute: 60, tokens_per_minute: 200000, concurrent_requests: 32 }
   per_user: { requests_per_minute: 20 }                 # each person, across keys
   keys:
-    build-bot: { requests_per_minute: 10 }
+    build-bot: { requests_per_minute: 10 }              # a named key: its own limits instead
 ```
 
 - **Budgets** are in US dollars per calendar month and per day, in UTC. Each request is checked against the organization's budget, its team's and project's, its key's (a named key's own, or `per_key`), and, when a user token names a person, that person's (`per_user`, [People behind a key](#people-behind-an-application-key)). The starter policy has a commented example; with no `budgets:` section there is no budget.
@@ -505,6 +505,8 @@ rate_limits:
 - **Past a soft limit,** with `at_soft: cheaper_tier`: every new conversation goes one tier down within its provider (Opus → Sonnet → Haiku, GPT-5 → o4-mini …). The headers say it: `X-KyGate-Route: budget; claude-sonnet-5-5 instead of claude-opus-5-5 (standard tier): past a soft limit`, `X-KyGate-Budget: soft:key:monthly`, and `X-KyGate-Model` names the model that answered. A conversation under way keeps its model; one that started cheaper stays cheaper; a request with reasoning settings stays. Such an answer is not stored in the cache for the requested model. With `at_soft: alert`, the request is only flagged.
 - **Cache hits cost nothing:** they are never counted, and a key past its budget is still answered from the cache.
 - **Rate limits** per key: requests per minute, counted for every request, and tokens per minute, estimated before the call and corrected with the real count. Over a limit: 429 with `Retry-After`, outcome `rate_limited`. A key can burst up to a minute's worth.
+- **Requests in flight** per key: `concurrent_requests` caps how many requests of one key a gateway serves at once, streams included, so that one key cannot take every slot of `--max-concurrency`. Past it: 429 with `Retry-After: 1` and outcome `rate_limited`, before the body is read; OpenAI and Anthropic SDKs retry a 429 by themselves. Each gateway counts its own, so with several gateways a key can have that many on each. It is per key only: `per_user` refuses it. No `concurrent_requests` means no cap.
+- **A named key under `keys:`** gets its own limits instead of `per_key`, whole: a limit it does not repeat is not applied to it.
 - **Monitor mode** (`mode: monitor`) counts and records, and refuses or changes nothing.
 - **Where to see it:** the start banner's `Budgets` line; the Usage page's budgets card (spend this month and today against each limit, reservations in flight included); `GET /api/v1/budgets`; each request's outcome and route.
 - **After a restart** the spend is rebuilt from the recorded events, so limits carry on. With several gateways (Team), the counters live in Valkey and are shared.
@@ -711,6 +713,8 @@ OTEL_SERVICE_NAME=kygate                                # the default
 | `--console-listen`, `KYGATE_CONSOLE_LISTEN` | `127.0.0.1:4001` | Console, reporting API, `/metrics` |
 | `--policy`, `KYGATE_POLICY` | `<data-dir>/policy.yaml` | Policy file, reloaded within seconds of a change. An invalid edit keeps the last good version in force |
 | `--max-concurrency` | `1024` | Requests in flight before new ones are refused |
+| `--max-body-mb`, `KYGATE_MAX_BODY_MB` | `32` | The largest request body accepted, in MB. A larger one is refused with 413, unread when its length is declared. 32 MB is the Anthropic API's own limit |
+| `--max-body-inflight-mb`, `KYGATE_MAX_BODY_INFLIGHT_MB` | `1024` | The request-body MB that all requests of a gateway hold at once. Past it, a new body is refused with 503 and `Retry-After: 1` (outcome `error`, code `overloaded`), and small requests still pass. It must be at least `--max-body-mb`; `0` means no bound. `kygate_request_body_bytes_in_flight` shows the bytes held |
 | `KYGATE_REGION_<NAME>` | none | The region of the connection NAME (`OPENAI`, `OPENAI_TEAM`, `LOCAL_OLLAMA` …), for `data.regions` ([Region pinning](#region-pinning)) |
 | `KYGATE_OPENAI_ORG_<NAME>`, `KYGATE_OPENAI_PROJECT_<NAME>` | the key's own default | The OpenAI organization and project that the connection NAME bills, sent as `OpenAI-Organization` and `OpenAI-Project`. A client's own headers of those names are not forwarded: an application does not choose what your key bills. A key that needs another organization or project than its default gets it here |
 | `--role`, `KYGATE_ROLE` | `all` | `all`: everything in one process (Solo). `gateway`: the model API only. `control`: the console, the admin API, first-start setup, and retention ([The Team profile](#the-team-profile)) |
@@ -779,7 +783,7 @@ The management commands work on an existing installation and take `--data-dir`. 
 - **Text that already has the shape of a placeholder** of a type the policy masks, such as `[EMAIL_1]` typed by a user or left in an earlier answer, is masked as `[LITERAL_n]` and comes back as written, so it can never be taken for a value of the request.
 - **Encoded text is not decoded:** a value written in base64, for example, is not found.
 - **`store: true`** (OpenAI) is forwarded: OpenAI keeps the masked form. Each request still carries its whole conversation, so values are put back as usual.
-- **The key is checked first:** a request with an unknown key, or over its limits, is refused before its body is read. A body must arrive within a minute (408).
+- **The key is checked first:** a request with an unknown key, or over its limits, is refused before its body is read. A body must arrive within a minute (408), and be at most `--max-body-mb` (413). When the gateway already holds `--max-body-inflight-mb` of request bodies, a new body that does not fit is refused (503, with `Retry-After`).
 
 | Response header | Meaning |
 |---|---|
@@ -792,7 +796,7 @@ The management commands work on an existing installation and take `--data-dir`. 
 | `X-KyGate-Masked` | How many values were masked |
 | `X-KyGate-Blocked` | On a refusal: the data types, threats (`PROMPT_INJECTION`), output checks (`OUTPUT_IMAGE` …), or `REGION` (no connection in the policy's regions) that caused it |
 | `X-KyGate-Budget` | When a budget's soft or hard limit is passed: which one, such as `soft:key:monthly` or `hard:org:daily` |
-| `Retry-After` | On a 429 for a rate limit or a hard budget limit: seconds to wait |
+| `Retry-After` | On a 429 for a rate limit, a cap on requests in flight, or a hard budget limit, and on a 503 when the gateway holds as many request bytes as it may: seconds to wait |
 | `X-KyGate-Route` | Past a soft budget limit: `budget; MODEL instead of REQUESTED (TIER tier): past a soft limit`, and the request went to that model. In routing shadow mode: `shadow; would use MODEL (TIER tier)` or `shadow; stays`. The request still went to the model it names |
 | `X-KyGate-Output` | On a non-streamed answer that output inspection changed: `removed=` and the checks, such as `removed=OUTPUT_IMAGE` |
 | `X-KyGate-Mode` | `monitor`, when the policy only records what it would have done |
@@ -929,6 +933,7 @@ The master key protects the stored provider keys and the cache entries. On a sin
 - **Telemetry:** OpenTelemetry traces and metrics, a Prometheus endpoint, never prompt or answer text. Both ship in the binary ([Traces and metrics](#traces-and-metrics)).
 - **Bypass prevention:** provider keys must exist only in KyGate, and network egress rules must block direct access to providers.
 - **Load testing your installation:** `kyload` ([eval/load](../eval/load/README.md)) sends load through KyGate to a stand-in provider, so nothing reaches a real provider or costs money, and checks every answer. Give the test KyGate a data directory of its own. Measured in Solo: KyGate adds about 1.5 ms at p95 to a model call; an open stream costs a gateway about 128 KB.
+- **Memory for request bodies:** a gateway holds at most `--max-body-inflight-mb` of request bodies at once (1 GB by default, 32 bodies of the largest size). Each body also lives decoded and re-encoded while its request runs, so give a gateway a few times that in memory, or lower the bound. To keep one key from taking every slot, set `rate_limits.per_key.concurrent_requests` ([Budgets and rate limits](#budgets-and-rate-limits)).
 - **Connections to providers:** KyGate keeps up to 1,024 idle connections per provider host, as many as `--max-concurrency` lets calls be in flight, so steady load reuses them. A local model server that speaks HTTP/1.1 sees one connection per call in flight.
 
 ## Scaling further: possible, not a goal

@@ -1,9 +1,11 @@
 package pipeline
 
-// Budgets and rate limits on the request path (OP-5). Requests per
-// minute are counted at stage 3, for every request. Tokens per minute and the
-// budgets are checked after the caches, because a cache hit calls no model
-// and costs nothing: a key past its budget is still answered from the cache.
+// Budgets and rate limits on the request path (OP-5). Requests in flight
+// and requests per minute are counted at stage 3, for every request, before
+// the body is read. Tokens per minute and the budgets are checked after the
+// caches, because a cache hit calls no model and costs nothing: a key past its
+// budget is still answered from the cache. The size of a request body, and the
+// bytes of every body held at once, are bounded at ingress.
 
 import (
 	"context"
@@ -26,6 +28,46 @@ func retryAfter(w interface{ Set(string, string) }, d time.Duration) {
 		s = 1
 	}
 	w.Set("Retry-After", strconv.Itoa(s))
+}
+
+// concurrentRequest counts the request among its key's requests in flight
+// and refuses it when the key already has its rate_limits
+// concurrent_requests. It returns the release to call when the request ends.
+func (g *Gateway) concurrentRequest(sc *serveCtx) (release func(), ok bool) {
+	if g.KeysInFlight == nil {
+		return func() {}, true
+	}
+	limit := sc.pol.RateLimits.ForKey(sc.caller.KeyName).ConcurrentRequests
+	release, ok = g.KeysInFlight.Acquire(sc.caller.KeyID, limit, sc.pol.Mode != policy.Enforce)
+	if ok {
+		return release, true
+	}
+	retryAfter(sc.w.Header(), time.Second)
+	sc.fail(429, "rate_limited", "rate_limit_exceeded", fmt.Sprintf("KyGate: this key already has %d requests in flight, its limit. Retry when one of them ends. (request %s)", limit, sc.ev.ID))
+	return release, false
+}
+
+// maxBody is the largest request body accepted, in bytes.
+func (g *Gateway) maxBody() int64 {
+	if g.MaxBody > 0 {
+		return g.MaxBody
+	}
+	return limits.DefaultMaxBodyBytes
+}
+
+// tooLarge is the message of a 413.
+func tooLarge(max int64) string {
+	if max >= 1<<20 && max%(1<<20) == 0 {
+		return fmt.Sprintf("The request is larger than %d MB, the most this gateway accepts.", max>>20)
+	}
+	return fmt.Sprintf("The request is larger than %d bytes, the most this gateway accepts.", max)
+}
+
+// bodyBudgetFull refuses a request whose body does not fit in the bytes the
+// gateway may still hold: other requests hold them, so it may retry shortly.
+func (g *Gateway) bodyBudgetFull(sc *serveCtx) {
+	retryAfter(sc.w.Header(), time.Second)
+	sc.fail(503, "error", "overloaded", "KyGate is holding as many request bytes as it may at once. Retry shortly. (request "+sc.ev.ID+")")
 }
 
 // rateRequest counts the request against the key's requests per minute. It

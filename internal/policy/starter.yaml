@@ -127,7 +127,7 @@ cache:
 #   at_hard: reject
 #   on_counters_unavailable: last_known   # Team: when the shared counters are down; or refuse
 # rate_limits:
-#   per_key: { requests_per_minute: 60, tokens_per_minute: 200000 }
+#   per_key: { requests_per_minute: 60, tokens_per_minute: 200000, concurrent_requests: 32 }
 #   per_user: { requests_per_minute: 20 }
 
 # The router. shadow: for each request it records the cheaper model it would

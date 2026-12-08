@@ -14,10 +14,10 @@ package policy
 //	  at_soft: cheaper_tier   # cheaper_tier | alert
 //	  at_hard: reject
 //	rate_limits:
-//	  per_key: { requests_per_minute: 60, tokens_per_minute: 200000 }
+//	  per_key: { requests_per_minute: 60, tokens_per_minute: 200000, concurrent_requests: 32 }
 //	  per_user: { requests_per_minute: 20 }
 //	  keys:
-//	    build-bot: { requests_per_minute: 10 }
+//	    build-bot: { requests_per_minute: 10 }   # replaces per_key whole for this key
 //
 // The design's shorthand, monthly_usd and daily_usd directly under budgets:,
 // is the organization's budget.
@@ -75,10 +75,17 @@ func (b Budgets) ForKey(name string) BudgetSet {
 	return b.PerKey
 }
 
-// RateLimit is a per-minute limit of one key; 0 means none.
+// RateLimit is the limits of one key, per minute and in flight; 0 means none.
 type RateLimit struct {
 	RequestsPerMinute int `yaml:"requests_per_minute" json:"requests_per_minute,omitempty"`
 	TokensPerMinute   int `yaml:"tokens_per_minute" json:"tokens_per_minute,omitempty"`
+	// ConcurrentRequests caps the key's requests in flight on each gateway.
+	// Per key only: rate_limits.per_user refuses it.
+	ConcurrentRequests int `yaml:"concurrent_requests" json:"concurrent_requests,omitempty"`
+}
+
+func (l RateLimit) negative() bool {
+	return l.RequestsPerMinute < 0 || l.TokensPerMinute < 0 || l.ConcurrentRequests < 0
 }
 
 // RateLimits is the parsed rate_limits section.
@@ -219,15 +226,18 @@ func (p *Policy) parseBudgets() error {
 
 func (p *Policy) checkRateLimits() error {
 	for name, l := range p.RateLimits.Keys {
-		if l.RequestsPerMinute < 0 || l.TokensPerMinute < 0 {
+		if l.negative() {
 			return fmt.Errorf("rate_limits.keys.%s: limits are positive numbers", name)
 		}
 	}
-	if p.RateLimits.PerKey.RequestsPerMinute < 0 || p.RateLimits.PerKey.TokensPerMinute < 0 {
+	if p.RateLimits.PerKey.negative() {
 		return fmt.Errorf("rate_limits.per_key: limits are positive numbers")
 	}
-	if p.RateLimits.PerUser.RequestsPerMinute < 0 || p.RateLimits.PerUser.TokensPerMinute < 0 {
+	if p.RateLimits.PerUser.negative() {
 		return fmt.Errorf("rate_limits.per_user: limits are positive numbers")
+	}
+	if p.RateLimits.PerUser.ConcurrentRequests != 0 {
+		return fmt.Errorf("rate_limits.per_user.concurrent_requests: requests in flight are capped per key; set it under per_key or keys")
 	}
 	return nil
 }

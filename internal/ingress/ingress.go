@@ -103,7 +103,10 @@ func Decode(r io.Reader) (map[string]any, error) {
 	dec.UseNumber()
 	var body map[string]any
 	if err := dec.Decode(&body); err != nil {
-		return nil, badRequest("the body is not a JSON object: %v", err)
+		// The read error stays wrapped, so that the caller tells a body that
+		// is too large, too slow, or over the gateway's budget from one that
+		// is not JSON.
+		return nil, fmt.Errorf("%w: the body is not a JSON object: %w", ErrBadRequest, err)
 	}
 	if dec.More() {
 		return nil, badRequest("the body holds more than one JSON value")

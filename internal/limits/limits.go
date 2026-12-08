@@ -31,5 +31,12 @@ func (c *Concurrency) Release() { <-c.slots }
 // InFlight is the number of requests holding a slot.
 func (c *Concurrency) InFlight() int { return len(c.slots) }
 
-// MaxBodyBytes is the largest request body accepted.
-const MaxBodyBytes = 32 << 20
+// DefaultMaxBodyBytes is the largest request body accepted unless
+// 'serve --max-body-mb' says otherwise. It matches the Anthropic API's own
+// limit on a request, so a request that a provider takes is never refused here.
+const DefaultMaxBodyBytes = 32 << 20
+
+// DefaultBodyBudget is the most request-body bytes a gateway holds at once
+// unless 'serve --max-body-inflight-mb' says otherwise: 32 requests of the
+// largest size. Small requests never reach it.
+const DefaultBodyBudget = 1 << 30

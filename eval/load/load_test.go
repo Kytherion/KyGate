@@ -118,6 +118,7 @@ func newGateway(t *testing.T, up http.Handler) *gateway {
 		Cache: c, Spool: spool, Limit: limits.NewConcurrency(1024), MasterKey: setup.MasterKey,
 		Metrics: telemetry.New(), Logf: func(string, ...any) {}, NearMiss: cache.NewNearMiss(), Router: router.NewRouter(catalog),
 		Budgets: &limits.Budgets{C: limits.NewMemoryCounters()}, Rates: limits.NewRates(), Flights: cache.NewFlights(),
+		KeysInFlight: limits.NewInFlight(), BodyBudget: limits.NewBytes(limits.DefaultBodyBudget),
 	}
 	gw.Semantic = cache.NewSemantic(c.SemanticStore, t.Logf)
 	srv := httptest.NewServer(gw.Handler())

@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -123,6 +124,7 @@ func usage() {
 Usage:
   kygate serve [--data-dir DIR] [--listen ADDR] [--console-listen ADDR] [--policy FILE] [--guard ADDR] [--guard-timeout 5s]
                [--role all|gateway|control] [--database-url URL] [--counters-url URL] [--cache-url URL]   (Team profile)
+               [--max-concurrency 1024] [--max-body-mb 32] [--max-body-inflight-mb 1024]
   kygate key create NAME [--project P] | key list | key revoke NAME|ID | key move NAME --project P
   kygate key user-secret NAME [--remove]     the key's signing secret for user tokens (X-KyGate-User), shown once
   kygate key require-user NAME [--off]       refuse requests on this key that name no person
@@ -180,6 +182,30 @@ func envDuration(name string, def time.Duration) time.Duration {
 		}
 	}
 	return def
+}
+
+// envInt reads a whole number from the environment; an unset or invalid value
+// gives def, as envDuration does.
+func envInt(name string, def int) int {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return def
+}
+
+// checkBodyLimits refuses body limits that cannot work: no body at all, or a
+// budget too small for one body of the largest size, which would then never
+// be accepted.
+func checkBodyLimits(maxBodyMB, budgetMB int) error {
+	if maxBodyMB < 1 {
+		return fmt.Errorf("--max-body-mb must be at least 1, not %d", maxBodyMB)
+	}
+	if budgetMB < 0 || (budgetMB > 0 && budgetMB < maxBodyMB) {
+		return fmt.Errorf("--max-body-inflight-mb (%d) must be at least --max-body-mb (%d), or 0 for no bound", budgetMB, maxBodyMB)
+	}
+	return nil
 }
 
 func env(name, def string) string {
@@ -290,6 +316,8 @@ func serve(args []string) error {
 	countersURL := fs.String("counters-url", env("KYGATE_COUNTERS_URL", ""), "Valkey URL for budget and rate counters, shared by gateways (Team); it must never evict")
 	cacheURL := fs.String("cache-url", env("KYGATE_CACHE_URL", ""), "Valkey URL for the exact cache, shared by gateways (Team); it should evict least recently used entries")
 	maxConc := fs.Int("max-concurrency", 1024, "requests in flight before new ones are refused")
+	maxBodyMB := fs.Int("max-body-mb", envInt("KYGATE_MAX_BODY_MB", limits.DefaultMaxBodyBytes>>20), "largest request body accepted, in MB; a larger one is refused with 413")
+	bodyBudgetMB := fs.Int("max-body-inflight-mb", envInt("KYGATE_MAX_BODY_INFLIGHT_MB", limits.DefaultBodyBudget>>20), "request-body MB held by all requests at once; past it a new body is refused with 503 (0: no bound)")
 	guardAddr := fs.String("guard", env("KYGATE_GUARD", ""), "address of the Guard, the ML service, such as 127.0.0.1:4002 (optional)")
 	guardTimeout := fs.Duration("guard-timeout", envDuration("KYGATE_GUARD_TIMEOUT", 5*time.Second), "deadline of one call to the Guard; a slower answer counts as the Guard being unavailable")
 	logFile := fs.String("log-file", "", "write logs to this file instead of the terminal (rotated at 10 MB); used by 'kygate service'")
@@ -301,6 +329,9 @@ func serve(args []string) error {
 		return fmt.Errorf("--role must be all, gateway, or control, not %q", *role)
 	}
 	gatewayRole, controlRole := *role != "control", *role != "gateway"
+	if err := checkBodyLimits(*maxBodyMB, *bodyBudgetMB); err != nil {
+		return err
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -468,6 +499,11 @@ func serve(args []string) error {
 	memo := guard.NewMemo(store.DeriveKey(setup.MasterKey, "memo", setup.OrgID), 100000)
 	limit := limits.NewConcurrency(*maxConc)
 	metrics.Gauge("kygate_requests_in_flight", func() float64 { return float64(limit.InFlight()) })
+	var bodyBudget *limits.Bytes
+	if *bodyBudgetMB > 0 {
+		bodyBudget = limits.NewBytes(int64(*bodyBudgetMB) << 20)
+		metrics.Gauge("kygate_request_body_bytes_in_flight", func() float64 { return float64(bodyBudget.Used()) })
+	}
 	metrics.Gauge("kygate_spool_bytes", func() float64 { return float64(spool.Bytes()) })
 	metrics.Gauge("kygate_cache_entries", func() float64 { return float64(exact.Stats().Entries) })
 	metrics.Gauge("kygate_cache_bytes", func() float64 { return float64(exact.Stats().Bytes) })
@@ -507,6 +543,7 @@ func serve(args []string) error {
 		Policies: holder, Keys: keys, Registry: registry, Client: client, Catalog: catalog,
 		Cache: exact, Semantic: semantic, NearMiss: cache.NewNearMiss(), Router: router.NewRouter(catalog), Budgets: budgets, Rates: rates, IdP: idp, Flights: cache.NewFlights(), Guard: gd, Memo: memo, Spool: spool, Limit: limit, MasterKey: setup.MasterKey, Metrics: metrics,
 		Logf: log.Printf, Version: Version, Feedback: db,
+		KeysInFlight: limits.NewInFlight(), MaxBody: int64(*maxBodyMB) << 20, BodyBudget: bodyBudget,
 	}
 	purger := &control.Purger{DB: db, Cache: exact, Semantic: semantic, MasterKey: setup.MasterKey, OrgID: setup.OrgID, Logf: log.Printf}
 	if err := purger.Start(ctx); err != nil {

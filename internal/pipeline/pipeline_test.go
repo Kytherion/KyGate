@@ -278,6 +278,7 @@ func newHarness(t *testing.T, policyYAML string, extraKeys ...string) *harness {
 		Cache: openCache(t, dir, holder.Current()), Spool: spool, Limit: limits.NewConcurrency(64), MasterKey: setup.MasterKey,
 		Metrics: telemetry.New(), Logf: t.Logf, NearMiss: cache.NewNearMiss(), Router: router.NewRouter(catalog),
 		Budgets: &limits.Budgets{C: limits.NewMemoryCounters()}, Rates: limits.NewRates(), Flights: cache.NewFlights(),
+		KeysInFlight: limits.NewInFlight(), BodyBudget: limits.NewBytes(limits.DefaultBodyBudget),
 	}
 	gw.Semantic = cache.NewSemantic(gw.Cache.SemanticStore, t.Logf)
 	srv := httptest.NewServer(gw.Handler())
