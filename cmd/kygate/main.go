@@ -103,6 +103,8 @@ func main() {
 		err = policyCmd(args)
 	case "service":
 		err = serviceCmd(args)
+	case "guard":
+		err = guardCmd(args)
 	case "version", "--version", "-v":
 		fmt.Println("kygate", Version, edition.Name)
 	case "help", "--help", "-h":
@@ -123,6 +125,7 @@ func usage() {
 
 Usage:
   kygate serve [--data-dir DIR] [--listen ADDR] [--console-listen ADDR] [--policy FILE] [--guard ADDR] [--guard-timeout 5s]
+               [--guard-plaintext]   allow plain gRPC to a Guard on another machine (otherwise it needs TLS)
                [--role all|gateway|control] [--database-url URL] [--counters-url URL] [--cache-url URL]   (Team profile)
                [--max-concurrency 1024] [--max-body-mb 32] [--max-body-inflight-mb 1024]
   kygate key create NAME [--project P] | key list | key revoke NAME|ID | key move NAME --project P
@@ -142,6 +145,7 @@ Usage:
   kygate policy enable --list [--guard ADDR]
   kygate service install [--data-dir DIR] [--listen ADDR] [--console-listen ADDR] [--policy FILE]
   kygate service start | stop | restart | status | uninstall   [--data-dir DIR]
+  kygate guard certs --out DIR [--host NAMES] [--days 3650] [--force]   certificates for mutual TLS between gateways and the Guard
   kygate store copy --to postgres://... [--data-dir DIR]   copy a Solo installation into PostgreSQL (Team)
   kygate purge events [--key K] [--team T] [--project P] [--user ID] [--from DATE] [--to DATE] [--payloads-only] [--yes]
   kygate purge cache --key K | --tag T | --all [--cache-url URL] [--yes]
@@ -168,6 +172,7 @@ Settings from the environment:
   KYGATE_ROLE, KYGATE_DATABASE_URL, KYGATE_COUNTERS_URL, KYGATE_CACHE_URL,
   KYGATE_KMS, KYGATE_MASTER_KEY_WRAPPED   the master key in a key-management service (Enterprise)
   KYGATE_GUARD_TLS_CA, KYGATE_GUARD_TLS_CERT, KYGATE_GUARD_TLS_KEY   TLS and mutual TLS to the Guard
+  KYGATE_GUARD_PLAINTEXT=1               the same as --guard-plaintext
 
 Traces (off unless an endpoint is set): the standard OpenTelemetry variables
   OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_HEADERS, OTEL_TRACES_SAMPLER,
@@ -193,6 +198,13 @@ func envInt(name string, def int) int {
 		}
 	}
 	return def
+}
+
+// envBool reads a yes-or-no setting from the environment: 1, t, or true (any
+// case) is yes; anything else, or unset, is no.
+func envBool(name string) bool {
+	b, err := strconv.ParseBool(strings.TrimSpace(os.Getenv(name)))
+	return err == nil && b
 }
 
 // checkBodyLimits refuses body limits that cannot work: no body at all, or a
@@ -319,6 +331,7 @@ func serve(args []string) error {
 	maxBodyMB := fs.Int("max-body-mb", envInt("KYGATE_MAX_BODY_MB", limits.DefaultMaxBodyBytes>>20), "largest request body accepted, in MB; a larger one is refused with 413")
 	bodyBudgetMB := fs.Int("max-body-inflight-mb", envInt("KYGATE_MAX_BODY_INFLIGHT_MB", limits.DefaultBodyBudget>>20), "request-body MB held by all requests at once; past it a new body is refused with 503 (0: no bound)")
 	guardAddr := fs.String("guard", env("KYGATE_GUARD", ""), "address of the Guard, the ML service, such as 127.0.0.1:4002 (optional)")
+	guardPlaintext := fs.Bool("guard-plaintext", envBool("KYGATE_GUARD_PLAINTEXT"), "allow plain gRPC to a Guard on another machine, on a network you trust; without it, such a Guard needs KYGATE_GUARD_TLS_CA")
 	guardTimeout := fs.Duration("guard-timeout", envDuration("KYGATE_GUARD_TIMEOUT", 5*time.Second), "deadline of one call to the Guard; a slower answer counts as the Guard being unavailable")
 	logFile := fs.String("log-file", "", "write logs to this file instead of the terminal (rotated at 10 MB); used by 'kygate service'")
 	stopFile := fs.String("stop-file", "", "stop gracefully when this file appears; used by 'kygate service' on Windows")
@@ -489,6 +502,9 @@ func serve(args []string) error {
 	// while it does not answer, on_guard_unavailable applies.
 	var gd *guard.Client
 	if *guardAddr != "" {
+		if err := guard.CheckLink(*guardAddr, *guardPlaintext); err != nil {
+			return fmt.Errorf("guard: %w", err)
+		}
 		if gd, err = guard.Dial(*guardAddr); err != nil {
 			return fmt.Errorf("guard: %w", err)
 		}
@@ -1047,16 +1063,21 @@ func keyCmd(args []string) error {
 			}
 			pid = p.ID
 		}
-		secret, k, err := identity.CreateKey(ctx, db, pos[0], org)
-		if err != nil {
-			return err
-		}
-		if pid != "" {
-			if _, err := db.SetKeyProject(ctx, k.ID, pid); err != nil {
+		var secret string
+		var k store.VirtualKey
+		if err := db.Atomically(ctx, func(ctx context.Context) (err error) {
+			if secret, k, err = identity.CreateKey(ctx, db, pos[0], org); err != nil {
 				return err
 			}
+			if pid != "" {
+				if _, err := db.SetKeyProject(ctx, k.ID, pid); err != nil {
+					return err
+				}
+			}
+			return recordCLI(ctx, db, "key.create", k.Name, "project "+orNone(*project))
+		}); err != nil {
+			return err
 		}
-		recordCLI(ctx, db, "key.create", k.Name, "project "+orNone(*project))
 		fmt.Printf("Created virtual key %q (%s). It is shown once:\n\n  %s\n\n", k.Name, k.ID, secret)
 		fmt.Println("A running KyGate accepts it within a few seconds.")
 	case "list":
@@ -1090,14 +1111,18 @@ func keyCmd(args []string) error {
 		if len(pos) != 1 {
 			return errors.New("usage: kygate key revoke NAME|ID")
 		}
-		ok, err := db.RevokeKey(ctx, pos[0])
-		if err != nil {
+		if err := db.Atomically(ctx, func(ctx context.Context) error {
+			ok, err := db.RevokeKey(ctx, pos[0])
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("no active key named or with ID %q", pos[0])
+			}
+			return recordCLI(ctx, db, "key.revoke", pos[0], "")
+		}); err != nil {
 			return err
 		}
-		if !ok {
-			return fmt.Errorf("no active key named or with ID %q", pos[0])
-		}
-		recordCLI(ctx, db, "key.revoke", pos[0], "")
 		fmt.Println("Revoked. A running KyGate stops accepting it within a few seconds.")
 	case "move":
 		if len(pos) != 1 {
@@ -1111,14 +1136,18 @@ func keyCmd(args []string) error {
 			}
 			pid = p.ID
 		}
-		ok, err := db.SetKeyProject(ctx, pos[0], pid)
-		if err != nil {
+		if err := db.Atomically(ctx, func(ctx context.Context) error {
+			ok, err := db.SetKeyProject(ctx, pos[0], pid)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("no key named or with ID %q", pos[0])
+			}
+			return recordCLI(ctx, db, "key.move", pos[0], "project "+orNone(*project))
+		}); err != nil {
 			return err
 		}
-		if !ok {
-			return fmt.Errorf("no key named or with ID %q", pos[0])
-		}
-		recordCLI(ctx, db, "key.move", pos[0], "project "+orNone(*project))
 		fmt.Printf("Moved %q to project %s. A running KyGate applies it within a few seconds.\n", pos[0], orNone(*project))
 	case "user-secret", "require-user", "user-token":
 		if len(pos) != 1 {
@@ -1174,10 +1203,14 @@ func providerCmd(args []string) error {
 				return err
 			}
 		}
-		if err := control.AddCredential(ctx, db, master, org, *name, *kind, *baseURL, *region, secret); err != nil {
+		if err := db.Atomically(ctx, func(ctx context.Context) error {
+			if err := control.AddCredential(ctx, db, master, org, *name, *kind, *baseURL, *region, secret); err != nil {
+				return err
+			}
+			return recordCLI(ctx, db, "provider.add", *name, strings.TrimSpace(*kind+" "+strings.ToLower(*region)))
+		}); err != nil {
 			return err
 		}
-		recordCLI(ctx, db, "provider.add", *name, strings.TrimSpace(*kind+" "+strings.ToLower(*region)))
 		fmt.Printf("Stored %q, encrypted with the master key. A running KyGate uses it within a few seconds.\n", *name)
 	case "list":
 		creds, err := db.ListCredentials(ctx)
@@ -1225,14 +1258,18 @@ func providerCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		ok, err := db.SetCredentialRegion(ctx, pos[0], r)
-		if err != nil {
+		if err := db.Atomically(ctx, func(ctx context.Context) error {
+			ok, err := db.SetCredentialRegion(ctx, pos[0], r)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("no stored provider key named %q; a connection from an environment variable takes its region from %s", pos[0], control.RegionVariable(pos[0]))
+			}
+			return recordCLI(ctx, db, "provider.region", pos[0], r)
+		}); err != nil {
 			return err
 		}
-		if !ok {
-			return fmt.Errorf("no stored provider key named %q; a connection from an environment variable takes its region from %s", pos[0], control.RegionVariable(pos[0]))
-		}
-		recordCLI(ctx, db, "provider.region", pos[0], r)
 		fmt.Printf("%s: region %s. A running KyGate uses it within a few seconds.\n", pos[0], orNone(r))
 	default:
 		return fmt.Errorf("unknown provider command %q", args[0])

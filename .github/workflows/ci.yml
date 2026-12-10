@@ -11,7 +11,7 @@ jobs:
       # The PostgreSQL driver's tests (the Team and Enterprise database) skip
       # without KYGATE_TEST_POSTGRES_URL. The version is the deployments'.
       postgres:
-        image: postgres:17-alpine
+        image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
         env:
           POSTGRES_PASSWORD: test
         ports:
@@ -31,7 +31,7 @@ jobs:
       - name: No Enterprise source in the public repository
         # KyGate Enterprise lives in a private repository; this one is Community only.
         run: |
-          if git ls-files | grep -E '_ee(_test)?\.go$|^LICENSE\.enterprise$|^docs/internal/|^CLAUDE\.md$'; then
+          if git ls-files | grep -E '_ee(_test)?\.go$|^LICENSE\.enterprise$|^docs/internal/|^CLAUDE\.md$|^\.github/workflows/enterprise\.yml$'; then
             echo "Enterprise or private files are committed: remove them from this repository."; exit 1
           fi
       - name: Vet
@@ -52,8 +52,10 @@ jobs:
         # Stripped, as releases are: one binary with every option, turned on by configuration.
         run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o kygate ./cmd/kygate
       - name: Known vulnerabilities in dependencies
-        # The dependencies are the cost watched, not the size.
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+        # The dependencies are the cost watched, not the size. It reads the
+        # standard library too: a new Go in go.mod's toolchain line can need a
+        # newer govulncheck (v1.1.4 fails on Go 1.27), as can staticcheck and gosec.
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Vet the other systems
         # 'kygate service' has one file per operating system.
         run: GOOS=windows go vet ./cmd/... && GOOS=darwin go vet ./cmd/...
@@ -89,6 +91,21 @@ jobs:
         # tests check every answer but only log their latency and memory gates.
         run: CGO_ENABLED=1 go test -race -short -count=1 -timeout 20m ./...
 
+  windows:
+    # The background service (a scheduled task and its supervisor), file
+    # paths, and the accept queue differ on Windows, a supported way to run
+    # KyGate. The PostgreSQL tests run in the test job only.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Unit, end-to-end, and eval tests
+        run: go test -count=1 ./...
+
   helm:
     runs-on: ubuntu-latest
     steps:
@@ -105,7 +122,8 @@ jobs:
             dev.enabled=true \
             "$prod" \
             "$prod,guard.enabled=true,gateway.ingress.enabled=true,gateway.ingress.host=api.example.com,control.ingress.enabled=true,control.ingress.host=console.example.com,kms.vaultAddr=https://vault.example.com:8200" \
-            "$prod,guard.enabled=true,guard.tls.generate=false,guard.tls.existingSecret=kygate-guard-tls,guard.autoscaling.enabled=false,gateway.autoscaling.enabled=false"
+            "$prod,guard.enabled=true,guard.tls.generate=false,guard.tls.existingSecret=kygate-guard-tls,guard.autoscaling.enabled=false,gateway.autoscaling.enabled=false" \
+            "$prod,guard.enabled=true,guard.tls.enabled=false"
           do
             echo "== $set"
             helm lint --strict deploy/helm/kygate --set "$set"
@@ -120,7 +138,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install the Guard
-        run: pip install "./guard[test]"
+        # The locked dependencies, each checked against its hash, as the image
+        # installs them; then the Guard itself, and pytest.
+        run: |
+          pip install --require-hashes -r guard/requirements.lock
+          pip install --no-deps --no-build-isolation ./guard
+          pip install pytest
       - name: Guard tests
         # The Guard against its gRPC contract: byte offsets, readiness, recognizers.
         run: cd guard && pytest -q

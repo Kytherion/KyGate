@@ -84,7 +84,10 @@ func PrincipalOf(r *http.Request) Principal {
 var policySections = map[string][]string{
 	RoleSecurity: {"kind", "scope", "mode", "data", "threats", "output"},
 	RoleFinance:  {"kind", "scope", "budgets", "rate_limits"},
-	RoleTeamLead: {"kind", "scope", "mode", "data", "threats", "output", "cache", "routing"},
+	// A team lead tunes their team's cache and routing. The security sections
+	// stay with security and admin, so that a rule a security officer set on a
+	// team holds; budgets stay with finance.
+	RoleTeamLead: {"kind", "scope", "cache", "routing"},
 }
 
 // ReadsAll reports whether the caller sees the whole organization.
@@ -152,11 +155,22 @@ func (c *Console) authenticate(r *http.Request) (Principal, error) {
 }
 
 // startSession signs a caller in: a server-side session, and its cookie.
-func (c *Console) startSession(w http.ResponseWriter, r *http.Request, email, role, teamID string) error {
+func (c *Console) startSession(w http.ResponseWriter, r *http.Request, email, role, teamID, detail string) error {
 	tok := randomToken(32)
 	now := time.Now()
 	s := store.Session{Hash: identity.Hash(tok), Email: email, Role: role, TeamID: teamID, CSRF: randomToken(24), Created: now, Expires: now.Add(SessionLifetime)}
-	if err := c.Config.CreateSession(r.Context(), s); err != nil {
+	// The session and its record are one transaction: a sign-in that cannot
+	// be recorded is refused (GV-3). The cookie is set once both are kept.
+	err := c.Config.Atomically(r.Context(), func(ctx context.Context) error {
+		if err := c.Config.CreateSession(ctx, s); err != nil {
+			return err
+		}
+		if err := c.Config.RecordAdmin(ctx, store.AdminAction{Time: now, Actor: email, Action: "session.start", Target: "console", Detail: detail}); err != nil {
+			return notRecorded{err}
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, // #nosec G124 -- Secure whenever the browser reached the console over HTTPS (secureCookies)
@@ -198,15 +212,14 @@ func (c *Console) tokenLogin(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 401, "this admin token was not accepted")
 		return
 	}
-	if err := c.startSession(w, r, TokenActor, RoleAdmin, ""); err != nil {
-		apiError(w, 500, err.Error())
-		return
-	}
 	detail := ""
 	if c.SSO != nil {
 		detail = "break-glass: single sign-on is configured"
 	}
-	c.Config.RecordAdmin(r.Context(), store.AdminAction{Time: time.Now(), Actor: TokenActor, Action: "session.start", Target: "console", Detail: detail})
+	if err := c.startSession(w, r, TokenActor, RoleAdmin, "", detail); err != nil {
+		apiError(w, 500, err.Error())
+		return
+	}
 	writeJSON(w, map[string]any{"ok": true})
 }
 

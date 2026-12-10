@@ -50,23 +50,23 @@ func (d DBDocs) Get(id string) ([]byte, error) {
 	return doc.Body, err
 }
 
-func (d DBDocs) Put(id string, data []byte, actor string) error {
+func (d DBDocs) Put(ctx context.Context, id string, data []byte, actor string) error {
 	if err := policy.ValidDocID(id); err != nil {
 		return err
 	}
-	ctx, cancel := d.ctx()
+	ctx, cancel := context.WithTimeout(ctx, docsTimeout)
 	defer cancel()
 	return d.DB.PutPolicy(ctx, store.PolicyDoc{ID: id, Body: data, Updated: time.Now(), UpdatedBy: actor})
 }
 
-func (d DBDocs) Delete(id, actor string) error {
+func (d DBDocs) Delete(ctx context.Context, id, actor string) error {
 	if err := policy.ValidDocID(id); err != nil {
 		return err
 	}
 	if id == policy.OrgDoc {
 		return errors.New("the organization's policy cannot be deleted; write a new version instead")
 	}
-	ctx, cancel := d.ctx()
+	ctx, cancel := context.WithTimeout(ctx, docsTimeout)
 	defer cancel()
 	ok, err := d.DB.DeletePolicy(ctx, id, actor)
 	if err == nil && !ok {
@@ -137,17 +137,22 @@ func SeedPolicies(ctx context.Context, db store.Database, policyPath string) (st
 	if err != nil {
 		return "", err
 	}
-	for _, lf := range levels {
-		if err := db.PutPolicy(ctx, store.PolicyDoc{ID: lf.Kind + "-" + lf.Name, Body: lf.Data, UpdatedBy: "import"}); err != nil {
-			return "", err
+	// One transaction: a gateway waiting for the organization's policy finds
+	// it with every level file and the record of the import, or none of them.
+	err = db.Atomically(ctx, func(ctx context.Context) error {
+		for _, lf := range levels {
+			if err := db.PutPolicy(ctx, store.PolicyDoc{ID: lf.Kind + "-" + lf.Name, Body: lf.Data, UpdatedBy: "import"}); err != nil {
+				return err
+			}
 		}
-	}
-	// The organization's last, so that a gateway waiting for it finds the
-	// levels already there.
-	if err := db.PutPolicy(ctx, store.PolicyDoc{ID: policy.OrgDoc, Body: org, UpdatedBy: "import"}); err != nil {
+		if err := db.PutPolicy(ctx, store.PolicyDoc{ID: policy.OrgDoc, Body: org, UpdatedBy: "import"}); err != nil {
+			return err
+		}
+		return db.RecordAdmin(ctx, store.AdminAction{Time: time.Now(), Actor: "first start", Action: "policy.import", Target: policyPath,
+			Detail: fmt.Sprintf("the organization's policy and %d level files, into the database", len(levels))})
+	})
+	if err != nil {
 		return "", err
 	}
-	db.RecordAdmin(ctx, store.AdminAction{Time: time.Now(), Actor: "first start", Action: "policy.import", Target: policyPath,
-		Detail: fmt.Sprintf("the organization's policy and %d level files, into the database", len(levels))})
 	return fmt.Sprintf("imported from %s and %d level files", policyPath, len(levels)), nil
 }

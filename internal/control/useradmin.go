@@ -5,8 +5,11 @@ package control
 // pseudonym that stands for a person in reports.
 
 import (
+	"context"
 	"net/http"
 	"strings"
+
+	"github.com/Kytherion/KyGate/internal/store"
 )
 
 func (c *Console) userRoutes(api *http.ServeMux) {
@@ -23,12 +26,18 @@ func (c *Console) adminUserSecret(w http.ResponseWriter, r *http.Request) {
 	if !c.mayManageKey(w, r, name) {
 		return
 	}
-	secret, k, err := CreateUserSecret(r.Context(), c.Config, c.MasterKey, c.OrgID, name)
+	var secret string
+	var k store.VirtualKey
+	err := c.atomically(r, func(ctx context.Context) (err error) {
+		if secret, k, err = CreateUserSecret(ctx, c.Config, c.MasterKey, c.OrgID, name); err != nil {
+			return err
+		}
+		return c.record(ctx, r, "key.user_secret", k.Name, "created; shown once")
+	})
 	if err != nil {
-		apiError(w, 404, err.Error())
+		failed(w, err, 404)
 		return
 	}
-	c.record(r, "key.user_secret", k.Name, "created; shown once")
 	w.WriteHeader(201)
 	writeJSON(w, map[string]any{"key": k.Name, "secret": secret})
 }
@@ -38,14 +47,19 @@ func (c *Console) adminDeleteUserSecret(w http.ResponseWriter, r *http.Request) 
 	if !c.mayManageKey(w, r, name) {
 		return
 	}
-	ok, err := c.Config.SetKeyUserSecret(r.Context(), name, nil)
+	var ok bool
+	err := c.atomically(r, func(ctx context.Context) (err error) {
+		if ok, err = c.Config.SetKeyUserSecret(ctx, name, nil); err != nil || !ok {
+			return err
+		}
+		return c.record(ctx, r, "key.user_secret", name, "removed")
+	})
 	switch {
 	case err != nil:
-		apiError(w, 500, err.Error())
+		failed(w, err, 500)
 	case !ok:
 		apiError(w, 404, "no active key named "+name)
 	default:
-		c.record(r, "key.user_secret", name, "removed")
 		w.WriteHeader(204)
 	}
 }
@@ -63,18 +77,23 @@ func (c *Console) adminRequireUser(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, err.Error())
 		return
 	}
-	ok, err := c.Config.SetKeyRequireUser(r.Context(), name, in.Required)
+	state := "off"
+	if in.Required {
+		state = "on"
+	}
+	var ok bool
+	err := c.atomically(r, func(ctx context.Context) (err error) {
+		if ok, err = c.Config.SetKeyRequireUser(ctx, name, in.Required); err != nil || !ok {
+			return err
+		}
+		return c.record(ctx, r, "key.require_user", name, state)
+	})
 	switch {
 	case err != nil:
-		apiError(w, 500, err.Error())
+		failed(w, err, 500)
 	case !ok:
 		apiError(w, 404, "no active key named "+name)
 	default:
-		state := "off"
-		if in.Required {
-			state = "on"
-		}
-		c.record(r, "key.require_user", name, state)
 		writeJSON(w, map[string]any{"key": name, "require_user": in.Required})
 	}
 }

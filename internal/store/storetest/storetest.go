@@ -22,6 +22,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Database) {
 	t.Run("scim", func(t *testing.T) { scim(t, open(t)) })
 	t.Run("fleet", func(t *testing.T) { fleet(t, open(t)) })
 	t.Run("quality", func(t *testing.T) { quality(t, open(t)) })
+	t.Run("transactions", func(t *testing.T) { transactions(t, open(t)) })
 }
 
 func quality(t *testing.T, db store.Database) {

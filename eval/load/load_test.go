@@ -19,7 +19,6 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"sort"
-	"strings"
 	"testing"
 	"time"
 
@@ -121,32 +120,12 @@ func newGateway(t *testing.T, up http.Handler) *gateway {
 		KeysInFlight: limits.NewInFlight(), BodyBudget: limits.NewBytes(limits.DefaultBodyBudget),
 	}
 	gw.Semantic = cache.NewSemantic(c.SemanticStore, t.Logf)
+	// The gateway opens as many connections to the stand-in as callers open
+	// to it, through the same short accept queue on Windows.
+	gw.Client.HTTP.Transport.(*http.Transport).DialContext = run.DialRetryingRefused(&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second})
 	srv := httptest.NewServer(gw.Handler())
 	t.Cleanup(srv.Close)
 	return &gateway{url: srv.URL, key: setup.VirtualKey, db: db, spool: spool}
-}
-
-// client is the test's client. A refused connect is tried again: Windows keeps
-// a short accept queue (about 200), and while the whole suite runs in
-// parallel, 1,000 streams opening within a second can overflow it. A refused
-// connect never reached the gateway, so retrying it hides no gateway error.
-func client(n int) *http.Client {
-	d := &net.Dialer{Timeout: 5 * time.Second}
-	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
-		var err error
-		for try := 0; try < 5; try++ {
-			var c net.Conn
-			if c, err = d.DialContext(ctx, network, addr); err == nil {
-				return c, nil
-			}
-			if !strings.Contains(err.Error(), "refused") {
-				return nil, err
-			}
-			time.Sleep(time.Duration(50*(try+1)) * time.Millisecond)
-		}
-		return nil, err
-	}
-	return &http.Client{Transport: &http.Transport{DialContext: dial, MaxIdleConns: 2 * n, MaxIdleConnsPerHost: 2 * n, DisableCompression: true}}
 }
 
 func mustRun(t *testing.T, cfg run.Config) *run.Result {
@@ -201,7 +180,7 @@ func p95(ds []time.Duration) time.Duration {
 // number on the way out and putting it back on the way in.
 func TestGatewayOverhead(t *testing.T) {
 	g := newGateway(t, &standin.Provider{})
-	res := mustRun(t, run.Config{URL: g.url, Key: g.key, Model: "gpt-4o-mini", Concurrency: 8, Requests: 600, Sensitive: 1, Seed: 1, Client: client(8)})
+	res := mustRun(t, run.Config{URL: g.url, Key: g.key, Model: "gpt-4o-mini", Concurrency: 8, Requests: 600, Sensitive: 1, Seed: 1, Client: run.NewClient(8)})
 	ov := g.overheads(t)
 	if len(ov) < 400 {
 		t.Fatalf("only %d events with stage timings", len(ov))
@@ -217,7 +196,7 @@ func TestGatewayOverhead(t *testing.T) {
 // cache, each caller with its own card number put back.
 func TestCacheHitTimeToFirstByte(t *testing.T) {
 	g := newGateway(t, &standin.Provider{FirstByte: 50 * time.Millisecond})
-	res := mustRun(t, run.Config{URL: g.url, Key: g.key, API: "anthropic", Model: "claude-sonnet-5-5", Concurrency: 8, Requests: 600, Repeat: 1, Pool: 10, Seed: 2, Client: client(8)})
+	res := mustRun(t, run.Config{URL: g.url, Key: g.key, API: "anthropic", Model: "claude-sonnet-5-5", Concurrency: 8, Requests: 600, Repeat: 1, Pool: 10, Seed: 2, Client: run.NewClient(8)})
 	if res.Hits < res.Requests*9/10 {
 		t.Fatalf("only %d of %d requests were cache hits", res.Hits, res.Requests)
 	}
@@ -247,7 +226,7 @@ func TestManyOpenStreams(t *testing.T) {
 		done := make(chan outcome, 1)
 		go func() {
 			r, err := run.Run(context.Background(), run.Config{URL: url, Key: key, Model: "gpt-4o-mini", Concurrency: streams, Requests: streams,
-				Stream: 1, Sensitive: 1, Seed: 3, Client: client(streams), Ramp: 600 * time.Millisecond})
+				Stream: 1, Sensitive: 1, Seed: 3, Client: run.NewClient(streams), Ramp: 600 * time.Millisecond})
 			done <- outcome{r, err}
 		}()
 		time.Sleep(1200 * time.Millisecond) // every stream is open: the last opened 600 ms in, the first ends after about 1.7 s
@@ -301,7 +280,7 @@ func TestManyOpenStreams(t *testing.T) {
 // numbers, both API families' worth of work on one process.
 func TestMixedThroughput(t *testing.T) {
 	g := newGateway(t, &standin.Provider{})
-	res := mustRun(t, run.Config{URL: g.url, Key: g.key, Model: "gpt-4o-mini", Concurrency: 64, Requests: 4000, Repeat: 0.5, Stream: 0.2, Sensitive: 0.5, Seed: 4, Client: client(64)})
+	res := mustRun(t, run.Config{URL: g.url, Key: g.key, Model: "gpt-4o-mini", Concurrency: 64, Requests: 4000, Repeat: 0.5, Stream: 0.2, Sensitive: 0.5, Seed: 4, Client: run.NewClient(64)})
 	t.Logf("%d requests in %s: %.0f per second, %d cache hits; latency %s", res.Requests, res.Elapsed.Round(time.Millisecond), res.RPS, res.Hits, res.Latency)
 	if res.RPS < minRPS {
 		gate(t, "%.0f requests per second, gate %d", res.RPS, minRPS)

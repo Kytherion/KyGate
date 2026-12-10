@@ -230,16 +230,22 @@ func rebind(q string) string {
 	return b.String()
 }
 
+// Atomically runs fn in one transaction (store.Atomic): every statement made
+// with the context fn receives runs in it.
+func (d *DB) Atomically(ctx context.Context, fn func(ctx context.Context) error) error {
+	return store.Atomic(ctx, d.db, fn)
+}
+
 func (d *DB) exec(ctx context.Context, q string, args ...any) (sql.Result, error) {
-	return d.db.ExecContext(ctx, rebind(q), args...)
+	return store.Conn(ctx, d.db).ExecContext(ctx, rebind(q), args...)
 }
 
 func (d *DB) query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
-	return d.db.QueryContext(ctx, rebind(q), args...)
+	return store.Conn(ctx, d.db).QueryContext(ctx, rebind(q), args...)
 }
 
 func (d *DB) row(ctx context.Context, q string, args ...any) *sql.Row {
-	return d.db.QueryRowContext(ctx, rebind(q), args...)
+	return store.Conn(ctx, d.db).QueryRowContext(ctx, rebind(q), args...)
 }
 
 func unique(err error) bool {
@@ -622,7 +628,7 @@ func (d *DB) InsertEvents(ctx context.Context, events []store.Event) error {
 	if len(events) == 0 {
 		return nil
 	}
-	tx, err := d.db.BeginTx(ctx, nil)
+	tx, err := store.Begin(ctx, d.db)
 	if err != nil {
 		return err
 	}
@@ -1204,7 +1210,7 @@ func (d *DB) adminRows(ctx context.Context, where string, args ...any) ([]store.
 }
 
 func (d *DB) Seal(ctx context.Context, entries []store.LedgerEntry, eventIDs, adminIDs []string) error {
-	tx, err := d.db.BeginTx(ctx, nil)
+	tx, err := store.Begin(ctx, d.db)
 	if err != nil {
 		return err
 	}
@@ -1367,7 +1373,7 @@ func (d *DB) ListPolicies(ctx context.Context) ([]store.PolicyDoc, error) {
 // historyThenChange keeps the current version of a document in the history,
 // then runs change, in one transaction.
 func (d *DB) historyThenChange(ctx context.Context, id, actor string, change func(tx *sql.Tx) (bool, error)) (bool, error) {
-	tx, err := d.db.BeginTx(ctx, nil)
+	tx, err := store.Begin(ctx, d.db)
 	if err != nil {
 		return false, err
 	}
@@ -1376,7 +1382,7 @@ func (d *DB) historyThenChange(ctx context.Context, id, actor string, change fun
 		tx.Rollback()
 		return false, err
 	}
-	ok, err := change(tx)
+	ok, err := change(tx.Tx)
 	if err != nil {
 		tx.Rollback()
 		return false, err

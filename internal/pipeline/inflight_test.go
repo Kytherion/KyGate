@@ -208,3 +208,48 @@ func TestBodyBudget(t *testing.T) {
 		t.Fatalf("the large body fits now: %d", resp.StatusCode)
 	}
 }
+
+// Whichever stage stops a request, everything it took is given back when it
+// ends: the gateway's and the key's concurrency slots, its body's bytes, and
+// its flight.
+func TestEveryStopGivesBack(t *testing.T) {
+	h := newHarness(t, budgetPolicy("rate_limits:\n  per_key: { concurrent_requests: 8 }\n"))
+	resp, _ := h.post("/v1/chat/completions", h.keyA, chat("Remind Ana once.", false))
+	if resp.StatusCode != 200 {
+		t.Fatalf("answered: %d", resp.StatusCode)
+	}
+	keyID := h.event(resp.Header.Get("X-KyGate-Request-Id")).KeyID
+	givenBack := func(stop string) {
+		t.Helper()
+		waitUntil(t, stop+": everything given back", func() bool {
+			return h.g.Limit.InFlight() == 0 && h.g.KeysInFlight.Of(keyID) == 0 && h.g.BodyBudget.Used() == 0 && h.g.Flights.InFlight() == 0
+		})
+	}
+	givenBack("answered")
+
+	for _, c := range []struct {
+		stop   string
+		key    string
+		body   any
+		status int
+	}{
+		{"unknown key", "kg-unknown", chat("Remind Ana once.", false), 401},
+		{"unreadable body", h.keyA, "not a request", 400},
+		{"blocked", h.keyA, chat("Authenticate with "+testSecret, false), 403},
+		{"cache hit", h.keyA, chat("Remind Ana once.", false), 200},
+		{"stream", h.keyA, chat("Remind Bob once.", true), 200},
+	} {
+		if resp, body := h.post("/v1/chat/completions", c.key, c.body); resp.StatusCode != c.status {
+			t.Fatalf("%s: %d %s", c.stop, resp.StatusCode, body)
+		}
+		givenBack(c.stop)
+	}
+
+	h.up.mu.Lock()
+	h.up.failKeys["sk-openai-1"] = 400
+	h.up.mu.Unlock()
+	if resp, body := h.post("/v1/chat/completions", h.keyA, chat("Remind Carol once.", false)); resp.StatusCode != 400 {
+		t.Fatalf("provider error: %d %s", resp.StatusCode, body)
+	}
+	givenBack("provider error")
+}

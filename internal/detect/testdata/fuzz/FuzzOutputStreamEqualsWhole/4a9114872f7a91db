@@ -1,0 +1,5 @@
+go test fuzz v1
+string("sk-ant-00000000000000000000")
+byte('\a')
+bool(true)
+string("block")

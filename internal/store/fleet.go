@@ -43,14 +43,14 @@ func (s SQLFleet) q(query string) string {
 }
 
 func (s SQLFleet) PutInstance(ctx context.Context, in Instance) error {
-	_, err := s.DB.ExecContext(ctx, s.q(`INSERT INTO instances(id, role, host, version, started_at, seen_at, state) VALUES (?, ?, ?, ?, ?, ?, ?)
+	_, err := Conn(ctx, s.DB).ExecContext(ctx, s.q(`INSERT INTO instances(id, role, host, version, started_at, seen_at, state) VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET role = excluded.role, host = excluded.host, version = excluded.version, seen_at = excluded.seen_at, state = excluded.state`),
 		in.ID, in.Role, in.Host, in.Version, in.Started.UnixMilli(), in.Seen.UnixMilli(), in.State)
 	return err
 }
 
 func (s SQLFleet) ListInstances(ctx context.Context) ([]Instance, error) {
-	rows, err := s.DB.QueryContext(ctx, s.q(`SELECT id, role, host, version, started_at, seen_at, state FROM instances ORDER BY role, host, started_at`))
+	rows, err := Conn(ctx, s.DB).QueryContext(ctx, s.q(`SELECT id, role, host, version, started_at, seen_at, state FROM instances ORDER BY role, host, started_at`))
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func (s SQLFleet) ListInstances(ctx context.Context) ([]Instance, error) {
 }
 
 func (s SQLFleet) DeleteInstancesBefore(ctx context.Context, t time.Time) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, s.q(`DELETE FROM instances WHERE seen_at < ?`), t.UnixMilli())
+	res, err := Conn(ctx, s.DB).ExecContext(ctx, s.q(`DELETE FROM instances WHERE seen_at < ?`), t.UnixMilli())
 	if err != nil {
 		return 0, err
 	}

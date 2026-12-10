@@ -7,7 +7,9 @@ info:
     the console port, apart from the model API. Every figure is metadata:
     finding types and counts, never values or prompt text. Write operations
     (the hierarchy, keys, providers, policies, purges) need the admin token
-    or a signed-in role that allows them.
+    or a signed-in role that allows them. Each change is written with its
+    record in the audit trail, in one transaction: when the record cannot be
+    written, the answer is 500 and nothing of the change is kept.
 servers:
   - url: http://127.0.0.1:4001
 security:

@@ -27,7 +27,7 @@ func (s SQLSCIM) q(query string) string {
 func scimKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
 
 func (s SQLSCIM) CreateSCIM(ctx context.Context, r SCIMResource) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := Begin(ctx, s.DB)
 	if err != nil {
 		return err
 	}
@@ -41,14 +41,14 @@ func (s SQLSCIM) CreateSCIM(ctx context.Context, r SCIMResource) error {
 		}
 		return err
 	}
-	if err := s.putMembers(ctx, tx, r); err != nil {
+	if err := s.putMembers(ctx, tx.Tx, r); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (s SQLSCIM) ReplaceSCIM(ctx context.Context, r SCIMResource) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := Begin(ctx, s.DB)
 	if err != nil {
 		return err
 	}
@@ -69,7 +69,7 @@ func (s SQLSCIM) ReplaceSCIM(ctx context.Context, r SCIMResource) error {
 		if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM scim_members WHERE group_id = ?`), r.ID); err != nil {
 			return err
 		}
-		if err := s.putMembers(ctx, tx, r); err != nil {
+		if err := s.putMembers(ctx, tx.Tx, r); err != nil {
 			return err
 		}
 	}
@@ -94,7 +94,7 @@ func (s SQLSCIM) putMembers(ctx context.Context, tx *sql.Tx, r SCIMResource) err
 }
 
 func (s SQLSCIM) GetSCIM(ctx context.Context, kind, id string) (SCIMResource, error) {
-	rows, err := s.DB.QueryContext(ctx, s.q(`SELECT id, kind, name, external_id, active, data, created_at, updated_at FROM scim_resources WHERE kind = ? AND id = ?`), kind, id)
+	rows, err := Conn(ctx, s.DB).QueryContext(ctx, s.q(`SELECT id, kind, name, external_id, active, data, created_at, updated_at FROM scim_resources WHERE kind = ? AND id = ?`), kind, id)
 	if err != nil {
 		return SCIMResource{}, err
 	}
@@ -109,7 +109,7 @@ func (s SQLSCIM) GetSCIM(ctx context.Context, kind, id string) (SCIMResource, er
 }
 
 func (s SQLSCIM) ListSCIM(ctx context.Context, kind string) ([]SCIMResource, error) {
-	rows, err := s.DB.QueryContext(ctx, s.q(`SELECT id, kind, name, external_id, active, data, created_at, updated_at FROM scim_resources WHERE kind = ? ORDER BY name_key`), kind)
+	rows, err := Conn(ctx, s.DB).QueryContext(ctx, s.q(`SELECT id, kind, name, external_id, active, data, created_at, updated_at FROM scim_resources WHERE kind = ? ORDER BY name_key`), kind)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +137,7 @@ func (s SQLSCIM) scan(ctx context.Context, rows *sql.Rows) ([]SCIMResource, erro
 		if out[i].Kind != SCIMGroup {
 			continue
 		}
-		mrows, err := s.DB.QueryContext(ctx, s.q(`SELECT user_id FROM scim_members WHERE group_id = ? ORDER BY user_id`), out[i].ID)
+		mrows, err := Conn(ctx, s.DB).QueryContext(ctx, s.q(`SELECT user_id FROM scim_members WHERE group_id = ? ORDER BY user_id`), out[i].ID)
 		if err != nil {
 			return nil, err
 		}
@@ -155,7 +155,7 @@ func (s SQLSCIM) scan(ctx context.Context, rows *sql.Rows) ([]SCIMResource, erro
 }
 
 func (s SQLSCIM) DeleteSCIM(ctx context.Context, kind, id string) (bool, error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := Begin(ctx, s.DB)
 	if err != nil {
 		return false, err
 	}

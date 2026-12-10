@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"sort"
@@ -24,6 +25,39 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+// NewClient returns a client for n callers at once, which tries a refused
+// connect again (DialRetryingRefused).
+func NewClient(n int) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DialContext:  DialRetryingRefused(&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}),
+		MaxIdleConns: 2 * n, MaxIdleConnsPerHost: 2 * n, IdleConnTimeout: 90 * time.Second, DisableCompression: true,
+	}}
+}
+
+// DialRetryingRefused dials with d and tries a refused connect again, with a
+// growing pause, for about two seconds. Windows keeps a short accept queue
+// (about 200 connections), and many streams opening at once, while other
+// work loads the machine, can overflow it. A refused connect never reached
+// the server, so trying it again hides no server error.
+func DialRetryingRefused(d *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		pause := 20 * time.Millisecond
+		for try := 1; ; try++ {
+			c, err := d.DialContext(ctx, network, addr)
+			if err == nil || try == 10 || !strings.Contains(err.Error(), "refused") {
+				return c, err
+			}
+			jitter := time.Duration(rand.Int63n(int64(pause))) // #nosec G404 -- spreads retries, no secret
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(pause + jitter):
+			}
+			pause = min(2*pause, 400*time.Millisecond)
+		}
+	}
+}
 
 // Config describes one load run.
 type Config struct {
@@ -100,10 +134,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 	client := cfg.Client
 	if client == nil {
-		client = &http.Client{Transport: &http.Transport{
-			MaxIdleConns: cfg.Concurrency * 2, MaxIdleConnsPerHost: cfg.Concurrency * 2, IdleConnTimeout: 90 * time.Second,
-			DisableCompression: true,
-		}}
+		client = NewClient(cfg.Concurrency)
 	}
 	run := &runner{cfg: cfg, client: client, res: &Result{ByStatus: map[int]int{}, Samples: map[string]int{}}}
 

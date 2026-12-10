@@ -185,21 +185,23 @@ type decision struct {
 }
 
 type serveCtx struct {
-	g      *Gateway
-	w      http.ResponseWriter
-	r      *http.Request
-	req    *ingress.Request
-	pol    *policy.Policy
-	caller identity.Caller
-	ev     *store.Event
-	st     *stages
-	start  time.Time
-	family ingress.Family
-	wrote  bool
-	tags   []string // X-KyGate-Cache-Tags, for the stored answer's labels
-	span   trace.Span
-	tctx   context.Context
-	out    *detect.OutputInspector // output inspection of the answer (PR-6), or nil
+	g        *Gateway
+	w        http.ResponseWriter
+	r        *http.Request
+	req      *ingress.Request
+	pol      *policy.Policy
+	caller   identity.Caller
+	ev       *store.Event
+	st       *stages
+	start    time.Time
+	family   ingress.Family
+	endpoint ingress.Endpoint
+	path     string
+	wrote    bool
+	tags     []string // X-KyGate-Cache-Tags, for the stored answer's labels
+	span     trace.Span
+	tctx     context.Context
+	out      *detect.OutputInspector // output inspection of the answer (PR-6), or nil
 	// nearMissScope is set on an exact-cache miss: the request is compared
 	// with the same key's recent requests when the event is written.
 	nearMissScope  string
@@ -210,29 +212,78 @@ type serveCtx struct {
 	userTokenLimit int      // the person's tokens per minute, when a user token named one
 	downgraded     bool     // past a soft limit, the request went to a cheaper model
 	markers        []string // provider prompt-cache markers KyGate added (OP-2)
+
+	// What a stage hands to the later ones, in the order of serve.
+	target       router.Target  // where the request goes (protect); the budgets may move it one tier down
+	dec          decision       // the enforce stage's outcome, with the request's value map (protect)
+	conversation string         // the conversation's identity, for stickiness (lookup)
+	fp           string         // the request's fingerprint (lookup)
+	cacheable    bool           // an answer may be served from the caches and stored in them (lookup)
+	sem          *semReq        // the semantic cache's request, when the request qualified (lookup)
+	follower     bool           // an identical request in flight answers this one (call)
+	connName     string         // the connection that answered (call)
+	upBody       []byte         // the body sent to the provider; nil for a follower (call)
+	wantUsage    bool           // the caller asked for the usage block of a stream (call)
+	resp         *http.Response // the provider's answer, or the one a follower shares (call)
+	cleanups     []func()       // see onDone
 }
 
+// onDone registers a clean-up for the end of the request. Clean-ups run like
+// deferred calls of serve: in reverse order, each even if another panics,
+// and before the event is written.
+func (sc *serveCtx) onDone(f func()) { sc.cleanups = append(sc.cleanups, f) }
+
+func (sc *serveCtx) cleanUp() {
+	for _, f := range sc.cleanups {
+		defer f()
+	}
+}
+
+// serve runs one request through the stages of architecture §4.2, in this
+// order: identity, limits, ingress, protection (the target's hard
+// constraints, inspection, the Guard, enforcement), the caches, the call
+// (coalescing, budgets, the router's shadow decision, the provider), the
+// answer, and what follows it. A stage that stops the request returns false,
+// having answered the caller or recorded why not on the event; the event is
+// written when serve returns.
 func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.Family, endpoint ingress.Endpoint, path string) {
+	sc := g.begin(w, r, family, endpoint, path)
+	defer sc.finish()
+	defer sc.cleanUp()
+	if !g.identify(sc) || !g.admit(sc) || !g.readRequest(sc) || !g.protect(sc) || !g.lookup(sc) || !g.call(sc) {
+		return
+	}
+	if answer := g.respond(sc); answer != nil {
+		g.after(sc, answer)
+	}
+}
+
+// begin opens the request's event and its trace span, and names the request
+// in the X-KyGate-Request-Id header.
+func (g *Gateway) begin(w http.ResponseWriter, r *http.Request, family ingress.Family, endpoint ingress.Endpoint, path string) *serveCtx {
 	start := time.Now()
 	pol := g.Policies.Current()
 	ev := &store.Event{ID: identity.NewID("req_"), Time: start, Family: string(family), Endpoint: string(endpoint),
 		Cache: "off", Mode: string(pol.Mode), PolicyVersion: pol.Version, Outcome: "ok"}
-	sc := &serveCtx{g: g, w: w, r: r, pol: pol, ev: ev, st: newStages(start), start: start, family: family}
+	sc := &serveCtx{g: g, w: w, r: r, pol: pol, ev: ev, st: newStages(start), start: start, family: family, endpoint: endpoint, path: path}
 	// A trace span for the request, when tracing is on (OB-5). The caller's
 	// trace context is honoured; it is never forwarded to a provider.
 	tctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
-	tctx, sc.span = telemetry.Tracer().Start(tctx, "kygate "+path, trace.WithSpanKind(trace.SpanKindServer), trace.WithTimestamp(start))
-	sc.tctx = tctx
+	sc.tctx, sc.span = telemetry.Tracer().Start(tctx, "kygate "+path, trace.WithSpanKind(trace.SpanKindServer), trace.WithTimestamp(start))
 	w.Header().Set("X-KyGate-Request-Id", ev.ID)
-	defer sc.finish()
+	return sc
+}
 
-	// 2 Identity and 3 Limits come first: they need only the headers, so an
-	// unknown key, or a request over a limit, costs no read and no parse of
-	// its body.
+// identify is stage 2: the key, the person behind it, and the caller's
+// effective policy. Identity and limits come first: they need only the
+// headers, so an unknown key, or a request over a limit, costs no read and
+// no parse of its body.
+func (g *Gateway) identify(sc *serveCtx) bool {
+	r, ev := sc.r, sc.ev
 	caller, ok := g.Keys.Resolve(identity.FromRequest(r))
 	if !ok {
 		sc.fail(401, "client_error", "invalid_api_key", "KyGate did not recognize this API key. Use a KyGate virtual key (kg-...), not a provider key. Create one with 'kygate key create <name>'.")
-		return
+		return false
 	}
 	ev.OrgID, ev.KeyID, ev.KeyName = caller.OrgID, caller.KeyID, caller.KeyName
 	ev.TeamName, ev.ProjectName = caller.TeamName, caller.ProjectName
@@ -245,59 +296,66 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.F
 			status, code = 503, "user_token_unverifiable"
 		}
 		sc.fail(status, "client_error", code, "KyGate refused this request: "+identity.UserHeader+": "+err.Error()+". (request "+ev.ID+")")
-		return
+		return false
 	}
 	sc.caller = caller
 	ev.User = caller.User
 	// The caller's effective policy: the organization's, merged with its
 	// team's, project's, and key's files (AC-4, architecture §3.6).
-	if p := g.Policies.For(caller.TeamName, caller.ProjectName, caller.KeyName); p != pol {
-		pol, sc.pol = p, p
+	if p := g.Policies.For(caller.TeamName, caller.ProjectName, caller.KeyName); p != sc.pol {
+		sc.pol = p
 		ev.Mode, ev.PolicyVersion = string(p.Mode), p.Version
 	}
 	sc.st.mark("identity")
+	return true
+}
 
+// admit is stage 3, the limits counted in requests: the event spool, the
+// gateway's and the key's concurrency, and requests per minute.
+func (g *Gateway) admit(sc *serveCtx) bool {
 	// The audit trail is not optional: with a full spool and on_spool_full:
 	// block, no request goes out unrecorded.
-	if g.Spool.Full() && pol.Audit.OnSpoolFull == "block" {
+	if g.Spool.Full() && sc.pol.Audit.OnSpoolFull == "block" {
 		sc.fail(503, "error", "audit_unavailable", "KyGate cannot record this request because its event spool is full, and the policy refuses unrecorded requests.")
-		return
+		return false
 	}
-
-	// 3 Limits
 	if !g.Limit.TryAcquire() {
 		sc.fail(503, "error", "overloaded", "KyGate is at its limit of concurrent requests. Retry shortly.")
-		return
+		return false
 	}
-	defer g.Limit.Release()
+	sc.onDone(g.Limit.Release)
 	release, ok := g.concurrentRequest(sc)
 	if !ok {
-		return
+		return false
 	}
-	defer release()
+	sc.onDone(release)
 	if !g.rateRequest(sc) || !g.rateUser(sc) {
-		return
+		return false
 	}
 	sc.st.mark("limits")
+	return true
+}
 
-	// 1 Ingress. The body has a read deadline of its own: the server has no
-	// read timeout, because a streamed answer can last many minutes. A body
-	// declared too large is refused unread; the bytes of the others are held
-	// in the gateway's body budget until the request ends.
+// readRequest is stage 1, ingress. The body has a read deadline of its own:
+// the server has no read timeout, because a streamed answer can last many
+// minutes. A body declared too large is refused unread; the bytes of the
+// others are held in the gateway's body budget until the request ends.
+func (g *Gateway) readRequest(sc *serveCtx) bool {
+	w, r, ev := sc.w, sc.r, sc.ev
 	maxBody := g.maxBody()
 	if r.ContentLength > maxBody {
 		sc.fail(413, "client_error", "request_too_large", tooLarge(maxBody))
-		return
+		return false
 	}
 	rc := http.NewResponseController(w)
 	rc.SetReadDeadline(time.Now().Add(bodyReadTimeout))
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	if g.BodyBudget != nil {
 		held, err := limits.Hold(r.Body, g.BodyBudget, r.ContentLength)
-		defer held.Release()
+		sc.onDone(held.Release)
 		if err != nil {
 			g.bodyBudgetFull(sc)
-			return
+			return false
 		}
 		r.Body = held
 	}
@@ -316,21 +374,28 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.F
 		default:
 			sc.fail(400, "client_error", "invalid_request", err.Error())
 		}
-		return
+		return false
 	}
-	req, err := ingress.Parse(family, endpoint, body)
+	req, err := ingress.Parse(sc.family, sc.endpoint, body)
 	if err != nil {
 		sc.fail(400, "client_error", "invalid_request", err.Error())
-		return
+		return false
 	}
 	sc.req = req
 	ev.ModelRequested, ev.Stream = req.Model, req.Stream
 	ev.Unreadable = req.Unreadable
 	sc.st.mark("ingress")
+	return true
+}
 
+// protect is stages 4 and 5, with the hard constraints of stage 8 first:
+// the target, then the fast detectors, the Guard, and the policy's
+// decision. It sets sc.target and sc.dec.
+func (g *Gateway) protect(sc *serveCtx) bool {
+	w, r, ev, pol, req := sc.w, sc.r, sc.ev, sc.pol, sc.req
 	// 8 Route, hard constraints first: the enforce stage needs to know
 	// whether the target is local.
-	target, terr := router.Resolve(g.Registry, string(family), req.Model)
+	target, terr := router.Resolve(g.Registry, string(sc.family), req.Model)
 	regionRefusal, regionAlert := "", false
 	if terr == nil {
 		ev.Hosting = target.Hosting
@@ -348,12 +413,12 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.F
 	if guardDown {
 		if r.Context().Err() != nil {
 			ev.Outcome, ev.Reason = "canceled", "the client closed the connection"
-			return
+			return false
 		}
 		g.Metrics.Add("kygate_guard_unavailable_total", 1, "on_guard_unavailable", pol.Data.OnGuardUnavailable)
 		if msg := guardRefusal(pol, gr, terr == nil && target.Hosting == "local", req.Model); msg != "" {
 			sc.fail(503, "refused", "guard_unavailable", msg+" (request "+ev.ID+")")
-			return
+			return false
 		}
 	} else {
 		findings = append(findings, mlFindings...)
@@ -365,7 +430,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.F
 	// 5 Enforce
 	known := knownHosts(req) // before masking changes the text
 	d := g.enforce(pol, req, findings, target, terr == nil)
-	sc.out = outputInspector(pol, endpoint, known, d.vm)
+	sc.out = outputInspector(pol, sc.endpoint, known, d.vm)
 	td := decideThreats(pol, req, threats)
 	d.counts = append(d.counts, td.counts...)
 	d.injected = td.flagged
@@ -380,22 +445,22 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.F
 	if d.refuse != "" {
 		w.Header().Set("X-KyGate-Blocked", strings.Join(d.blockedTypes, ","))
 		sc.fail(403, d.outcome, "policy_"+d.outcome, d.refuse+" (request "+ev.ID+")")
-		return
+		return false
 	}
 	if len(td.block) > 0 {
 		w.Header().Set("X-KyGate-Blocked", strings.Join(td.block, ","))
 		sc.fail(403, "blocked", "policy_blocked", fmt.Sprintf("KyGate blocked this request: a %s looks like %s (score %.2f), which the policy blocks. (request %s)",
 			td.where, strings.ToLower(strings.ReplaceAll(strings.Join(td.block, ", "), "_", " ")), td.best, ev.ID))
-		return
+		return false
 	}
 	if terr != nil {
 		sc.fail(503, "refused", "no_target", terr.Error())
-		return
+		return false
 	}
 	if regionRefusal != "" {
 		w.Header().Set("X-KyGate-Blocked", "REGION")
 		sc.fail(403, "refused", "region_pinned", regionRefusal+" (request "+ev.ID+")")
-		return
+		return false
 	}
 	if d.masked > 0 {
 		w.Header().Set("X-KyGate-Masked", strconv.Itoa(d.masked))
@@ -403,55 +468,62 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.F
 	if pol.Mode == policy.Monitor {
 		w.Header().Set("X-KyGate-Mode", "monitor")
 	}
+	sc.target, sc.dec = target, d
+	return true
+}
 
-	// 6 Cache
-	conversation := ""
+// lookup is stage 6, the caches: an exact hit, then a semantic one, is
+// answered here, and the request stops.
+func (g *Gateway) lookup(sc *serveCtx) bool {
+	r, ev, req, caller := sc.r, sc.ev, sc.req, sc.caller
 	if len(req.Conversation) > 0 {
 		sum := sha256.Sum256(req.Conversation)
-		conversation = hex.EncodeToString(sum[:16])
+		sc.conversation = hex.EncodeToString(sum[:16])
 	}
-	fp, cacheable := g.cacheCheck(sc, d)
-	var sem *semReq
-	if cacheable {
-		if e, hit := g.Cache.Get(r.Context(), g.orgKey("cache", caller.OrgID), caller.OrgID, fp); hit {
+	sc.fp, sc.cacheable = g.cacheCheck(sc, sc.dec)
+	if sc.cacheable {
+		if e, hit := g.Cache.Get(r.Context(), g.orgKey("cache", caller.OrgID), caller.OrgID, sc.fp); hit {
 			sc.st.mark("cache")
-			g.serveHit(sc, e, d.vm, conversation)
-			return
+			g.serveHit(sc, e, sc.dec.vm, sc.conversation)
+			return false
 		}
 		ev.Cache = "miss"
 		// Why it missed: the same question with a volatile detail changed
 		// (a measurement; it changes nothing). Worked out when the
 		// event is written, after the answer.
-		sc.nearMissScope = "key:" + caller.KeyID + "/" + string(family) + "/" + string(endpoint) + "/" + req.Model
+		sc.nearMissScope = "key:" + caller.KeyID + "/" + string(sc.family) + "/" + string(sc.endpoint) + "/" + req.Model
 		sc.st.mark("cache")
 		// 6b Semantic cache: a look-alike last message.
-		if sem = g.semanticEligible(sc, d, fp); sem != nil {
-			m, serve := g.semanticLookup(sc, sem)
+		if sc.sem = g.semanticEligible(sc, sc.dec, sc.fp); sc.sem != nil {
+			m, serve := g.semanticLookup(sc, sc.sem)
 			sc.st.mark("semantic")
 			if serve {
-				g.serveHit(sc, m.Entry, d.vm, conversation)
+				g.serveHit(sc, m.Entry, sc.dec.vm, sc.conversation)
 				ev.CacheReason = fmt.Sprintf("semantic match, similarity %.3f", m.Similarity)
-				return
+				return false
 			}
 		}
 	}
 	sc.st.mark("cache")
+	return true
+}
 
-	// 7 Coalesce: an identical request already in flight shares its answer.
-	// A follower calls no model, so, like a cache hit, it is not budgeted.
+// call is stages 7 to 9. An identical request already in flight shares its
+// answer (7, coalescing): a follower calls no model, so, like a cache hit,
+// it is not budgeted. Any other request goes through upstream. It sets
+// sc.resp, closed when the request ends.
+func (g *Gateway) call(sc *serveCtx) bool {
+	r, ev, req := sc.r, sc.ev, sc.req
 	var fl *cache.Flight
-	var resp *http.Response
-	connName := ""
-	follower := false
-	if cacheable && g.Flights != nil {
-		key := fp + "|stream=" + strconv.FormatBool(req.Stream)
+	if sc.cacheable && g.Flights != nil {
+		key := sc.fp + "|stream=" + strconv.FormatBool(req.Stream)
 		var lead bool
 		fl, lead = g.Flights.Join(key)
 		if lead {
 			lf := fl
-			defer func() { lf.Abort(); g.Flights.Leave(key, lf) }()
+			sc.onDone(func() { lf.Abort(); g.Flights.Leave(key, lf) })
 		} else if fr, cn, ok := fl.Wait(r.Context()); ok {
-			follower, resp, connName = true, fr, cn
+			sc.follower, sc.resp, sc.connName = true, fr, cn
 			ev.Cache, ev.CacheReason = "coalesced", "an identical request was in flight; it shared that answer"
 			fl = nil
 		} else {
@@ -460,88 +532,107 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.F
 		sc.st.mark("coalesce")
 	}
 
-	wantUsage := true
-	if family == ingress.OpenAI && endpoint == ingress.Chat && req.Stream {
+	sc.wantUsage = true
+	if sc.family == ingress.OpenAI && sc.endpoint == ingress.Chat && req.Stream {
 		so := obj(req.Body["stream_options"])
-		wantUsage = so != nil && so["include_usage"] == true
+		sc.wantUsage = so != nil && so["include_usage"] == true
 	}
-	var upBody []byte
-	if !follower {
-		// 3b Budgets and tokens per minute, after the caches: a hit costs
-		// nothing. Past a soft limit the router may send the request one tier down.
-		if !g.budgetStage(sc, &target, conversation) {
-			return
-		}
-
-		// 8 Route, in shadow mode: recorded, and the request is unchanged.
-		g.routeShadow(sc, target, conversation)
-		sc.st.mark("route")
-
-		// 9 Upstream
-		if target.UpstreamModel != req.Model {
-			req.Body["model"] = target.UpstreamModel
-		}
-		if family == ingress.OpenAI && endpoint == ingress.Chat && req.Stream {
-			so := obj(req.Body["stream_options"])
-			if so == nil {
-				so = map[string]any{}
-				req.Body["stream_options"] = so
-			}
-			so["include_usage"] = true // the provider's reported usage is the billing truth
-		}
-		sc.markers = g.addCacheMarkers(sc)
-		var hdr http.Header
-		if family == ingress.Anthropic {
-			hdr = anthropicp.ForwardHeaders(r.Header)
-		} else {
-			hdr = openaip.ForwardHeaders(r.Header)
-		}
-		upBody = req.Encode()
-		ctx, endCall := r.Context(), func() {}
-		if fl != nil {
-			// Others may follow: the call outlives this caller's connection,
-			// and ends when no caller reads it any more (cache/flight.go,
-			// which owns endCall once the call has answered).
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithCancel(context.WithoutCancel(ctx))
-			endCall = cancel
-		}
-		up, conn, attempts, err := g.Client.Do(ctx, target.Pool, provider.Call{
-			Method: http.MethodPost, Path: path, Query: r.URL.RawQuery, Body: upBody, Header: hdr, Conversation: conversation,
-		})
-		ev.Attempts = attempts
-		if conn != nil {
-			ev.Connection, connName = conn.Name, conn.Name
-		}
-		sc.st.mark("upstream")
-		if err != nil {
-			endCall()
-			if r.Context().Err() != nil {
-				ev.Outcome, ev.Reason = "canceled", "the client closed the connection"
-				return
-			}
-			g.Metrics.Add("kygate_upstream_failures_total", 1, "provider", target.Provider)
-			// The details (an address, a network error) go to the event, not to the caller.
-			ev.Reason = "the model provider could not be reached: " + err.Error()
-			sc.fail(502, "error", "upstream_unreachable", "KyGate could not reach the model provider. (request "+ev.ID+")")
-			return
-		}
-		resp = up
-		if fl != nil {
-			resp = fl.Start(r.Context(), up, connName, endCall)
-		}
-	} else {
-		ev.Connection = connName
+	if sc.follower {
+		ev.Connection = sc.connName
 		g.Metrics.Add("kygate_coalesced_total", 1)
+	} else if !g.upstream(sc, fl) {
+		return false
 	}
-	defer resp.Body.Close()
+	resp := sc.resp
+	sc.onDone(func() { resp.Body.Close() })
+	return true
+}
+
+// upstream is stages 3b, 8, and 9 for a request that calls a model: budgets
+// and tokens per minute, the router's shadow decision, and the provider
+// call. With fl, others may follow this request.
+func (g *Gateway) upstream(sc *serveCtx, fl *cache.Flight) bool {
+	r, ev, req := sc.r, sc.ev, sc.req
+	// 3b Budgets and tokens per minute, after the caches: a hit costs
+	// nothing. Past a soft limit the router may send the request one tier down.
+	if !g.budgetStage(sc, &sc.target, sc.conversation) {
+		return false
+	}
+
+	// 8 Route, in shadow mode: recorded, and the request is unchanged.
+	g.routeShadow(sc, sc.target, sc.conversation)
+	sc.st.mark("route")
+
+	// 9 Upstream
+	target := sc.target
+	if target.UpstreamModel != req.Model {
+		req.Body["model"] = target.UpstreamModel
+	}
+	if sc.family == ingress.OpenAI && sc.endpoint == ingress.Chat && req.Stream {
+		so := obj(req.Body["stream_options"])
+		if so == nil {
+			so = map[string]any{}
+			req.Body["stream_options"] = so
+		}
+		so["include_usage"] = true // the provider's reported usage is the billing truth
+	}
+	sc.markers = g.addCacheMarkers(sc)
+	var hdr http.Header
+	if sc.family == ingress.Anthropic {
+		hdr = anthropicp.ForwardHeaders(r.Header)
+	} else {
+		hdr = openaip.ForwardHeaders(r.Header)
+	}
+	sc.upBody = req.Encode()
+	ctx, endCall := r.Context(), func() {}
+	if fl != nil {
+		// Others may follow: the call outlives this caller's connection,
+		// and ends when no caller reads it any more (cache/flight.go,
+		// which owns endCall once the call has answered).
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(context.WithoutCancel(ctx))
+		endCall = cancel
+	}
+	up, conn, attempts, err := g.Client.Do(ctx, target.Pool, provider.Call{
+		Method: http.MethodPost, Path: sc.path, Query: r.URL.RawQuery, Body: sc.upBody, Header: hdr, Conversation: sc.conversation,
+	})
+	ev.Attempts = attempts
+	if conn != nil {
+		ev.Connection, sc.connName = conn.Name, conn.Name
+	}
+	sc.st.mark("upstream")
+	if err != nil {
+		endCall()
+		if r.Context().Err() != nil {
+			ev.Outcome, ev.Reason = "canceled", "the client closed the connection"
+			return false
+		}
+		g.Metrics.Add("kygate_upstream_failures_total", 1, "provider", target.Provider)
+		// The details (an address, a network error) go to the event, not to the caller.
+		ev.Reason = "the model provider could not be reached: " + err.Error()
+		sc.fail(502, "error", "upstream_unreachable", "KyGate could not reach the model provider. (request "+ev.ID+")")
+		return false
+	}
+	sc.resp = up
+	if fl != nil {
+		sc.resp = fl.Start(r.Context(), up, sc.connName, endCall)
+	}
+	return true
+}
+
+// respond is stage 10: the provider's answer, relayed with this caller's
+// values restored. It returns the answer, or nil when nothing follows: the
+// provider refused KyGate's credentials, answered an error (passed on), or
+// the relay stopped.
+func (g *Gateway) respond(sc *serveCtx) map[string]any {
+	w, ev, resp := sc.w, sc.ev, sc.resp
 	ev.Status = resp.StatusCode
-	g.copyResponseHeaders(w, resp, family)
-	w.Header().Set("X-KyGate-Connection", connName)
+	g.copyResponseHeaders(w, resp, sc.family)
+	w.Header().Set("X-KyGate-Connection", sc.connName)
 	switch {
-	case follower:
+	case sc.follower:
 		w.Header().Set("X-KyGate-Cache", "coalesced")
-	case cacheable:
+	case sc.cacheable:
 		w.Header().Set("X-KyGate-Cache", "miss")
 	default:
 		w.Header().Set("X-KyGate-Cache", ev.Cache)
@@ -550,6 +641,16 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.F
 		w.Header().Set("X-KyGate-Prompt-Cache", "marked "+strings.Join(sc.markers, ","))
 	}
 
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		// The provider refused KyGate's key, not the caller's. Its body can
+		// quote part of that key (OpenAI shows its last characters) and is
+		// not inspected, so the caller never sees it; the event keeps the
+		// status and the provider's error type and code, never its message.
+		ev.Reason = fmt.Sprintf("the provider answered %d", resp.StatusCode) + providerErrorKind(resp.Body)
+		g.Metrics.Add("kygate_upstream_failures_total", 1, "provider", sc.target.Provider)
+		sc.fail(502, "error", "upstream_credentials", fmt.Sprintf("The model provider refused the credentials KyGate uses for it (HTTP %d). An administrator needs to check the provider key in KyGate. (request %s)", resp.StatusCode, ev.ID))
+		return nil
+	}
 	if resp.StatusCode >= 400 {
 		ev.Outcome = "error"
 		if resp.StatusCode < 500 && resp.StatusCode != 429 {
@@ -561,25 +662,26 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.F
 		sc.wrote = true
 		sc.ttfb()
 		io.Copy(w, io.LimitReader(resp.Body, 8<<20))
-		return
+		return nil
 	}
 
 	// 10 Respond
 	var answer map[string]any
-	isStream := req.Stream && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
-	if isStream {
-		answer = g.relayStream(sc, resp, d.vm, wantUsage)
+	if sc.req.Stream && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		answer = g.relayStream(sc, resp, sc.dec.vm, sc.wantUsage)
 	} else {
-		answer = g.relayJSON(sc, resp, d.vm)
+		answer = g.relayJSON(sc, resp, sc.dec.vm)
 	}
 	sc.st.mark("respond")
-	if answer == nil {
-		return
-	}
+	return answer
+}
 
-	// 11 After
-	usage := usageOf(family, obj(answer["usage"]))
-	if endpoint == ingress.Embeddings {
+// after is stage 11: usage, cost, and savings on the event; a clean answer
+// stored in the caches; the masked payload captured when the policy asks.
+func (g *Gateway) after(sc *serveCtx, answer map[string]any) {
+	ev, req, pol, target := sc.ev, sc.req, sc.pol, sc.target
+	usage := usageOf(sc.family, obj(answer["usage"]))
+	if sc.endpoint == ingress.Embeddings {
 		usage = router.Usage{Input: num(obj(answer["usage"])["prompt_tokens"])}
 	}
 	served := str(answer["model"])
@@ -592,8 +694,8 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.F
 	if !priced {
 		cost, priced = g.Catalog.Cost(req.Model, target.Hosting, usage)
 	}
-	ev.CostUSD, ev.Unpriced = cost, !priced && endpoint != ingress.CountTokens
-	if follower {
+	ev.CostUSD, ev.Unpriced = cost, !priced && sc.endpoint != ingress.CountTokens
+	if sc.follower {
 		// The leader paid for the call; this request avoided it.
 		ev.CostUSD, ev.CostAvoidedUSD = 0, cost
 	}
@@ -606,16 +708,16 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.F
 	}
 	// A cheaper model's answer is not stored under the requested model's
 	// fingerprint: once the budget resets, that model answers again.
-	if cacheable && !follower && ev.Outcome == "ok" && !sc.out.Flagged() && !sc.downgraded && clean(family, endpoint, answer) {
-		e := &cache.Entry{Family: string(family), Body: ingress.Marshal(answer), Model: served, Connection: connName,
+	if sc.cacheable && !sc.follower && ev.Outcome == "ok" && !sc.out.Flagged() && !sc.downgraded && clean(sc.family, sc.endpoint, answer) {
+		e := &cache.Entry{Family: string(sc.family), Body: ingress.Marshal(answer), Model: served, Connection: sc.connName,
 			Hosting: target.Hosting, Usage: usage, CostUSD: cost, Created: time.Now()}
-		if err := g.Cache.Put(g.orgKey("cache", caller.OrgID), caller.OrgID, fp, e, time.Duration(pol.Cache.Exact.TTL), g.cacheLabels(sc)...); err != nil {
+		if err := g.Cache.Put(g.orgKey("cache", sc.caller.OrgID), sc.caller.OrgID, sc.fp, e, time.Duration(pol.Cache.Exact.TTL), g.cacheLabels(sc)...); err != nil {
 			g.Logf("cache: store failed: %v", err)
 		}
-		g.semanticAfter(sc, sem, e, answer)
+		g.semanticAfter(sc, sc.sem, e, answer)
 	}
-	if pol.Audit.CapturePayloads == "masked" && !d.sensitiveOut && upBody != nil {
-		g.capture(ev, upBody, answer)
+	if pol.Audit.CapturePayloads == "masked" && !sc.dec.sensitiveOut && sc.upBody != nil {
+		g.capture(ev, sc.upBody, answer)
 	}
 	sc.st.mark("after")
 }
@@ -960,7 +1062,7 @@ func (g *Gateway) serveHit(sc *serveCtx, e *cache.Entry, vm *mask.ValueMap, conv
 	w.WriteHeader(200)
 	sc.wrote = true
 	sc.ttfb()
-	w.Write(b)
+	w.Write(b) // #nosec G705 -- JSON with its Content-Type, for API clients: the cached answer, rehydrated with the caller's own values
 }
 
 // relayJSON rehydrates and writes a non-streamed answer. It returns the

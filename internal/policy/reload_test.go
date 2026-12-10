@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"strconv"
@@ -17,11 +18,11 @@ type docsWithErrors struct {
 	sig            int
 }
 
-func (d *docsWithErrors) Base() string                     { return "policy.yaml" }
-func (d *docsWithErrors) Where(id string) string           { return id }
-func (d *docsWithErrors) Put(string, []byte, string) error { return nil }
-func (d *docsWithErrors) Delete(string, string) error      { return nil }
-func (d *docsWithErrors) Signature() string                { return strconv.Itoa(d.sig) }
+func (d *docsWithErrors) Base() string                                      { return "policy.yaml" }
+func (d *docsWithErrors) Where(id string) string                            { return id }
+func (d *docsWithErrors) Put(context.Context, string, []byte, string) error { return nil }
+func (d *docsWithErrors) Delete(context.Context, string, string) error      { return nil }
+func (d *docsWithErrors) Signature() string                                 { return strconv.Itoa(d.sig) }
 func (d *docsWithErrors) Get(id string) ([]byte, error) {
 	if id != OrgDoc {
 		return nil, fs.ErrNotExist

@@ -10,6 +10,7 @@ CLAUDE.md
 LICENSE.enterprise
 ee-git.ps1
 ee-git.sh
+.github/workflows/enterprise.yml
 
 # Build output
 /kygate

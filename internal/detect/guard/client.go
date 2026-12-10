@@ -14,9 +14,11 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -382,6 +384,48 @@ func TransportFromEnv() (credentials.TransportCredentials, error) {
 		tc.Certificates = []tls.Certificate{pair}
 	}
 	return credentials.NewTLS(tc), nil
+}
+
+// CheckLink refuses a Guard link that would carry unmasked text across a
+// network in the clear: a Guard that is not on this machine (Local), reached
+// without TLS, unless allowPlaintext says the network is trusted. The gateway
+// sends the Guard the text it inspects, before masking.
+func CheckLink(addr string, allowPlaintext bool) error {
+	if allowPlaintext || os.Getenv("KYGATE_GUARD_TLS_CA") != "" || Local(addr) {
+		return nil
+	}
+	return fmt.Errorf("the Guard at %s is not on this machine and the link has no TLS, so the text KyGate inspects, before masking, would cross the network in the clear. "+
+		"Set KYGATE_GUARD_TLS_CA, and KYGATE_GUARD_TLS_CERT and KYGATE_GUARD_TLS_KEY for mutual TLS ('kygate guard certs' makes them); "+
+		"or, on a network you trust, start with --guard-plaintext (KYGATE_GUARD_PLAINTEXT=1)", addr)
+}
+
+// Local reports whether a gRPC target is on this machine: a Unix socket,
+// localhost, a loopback address, or an unspecified one (0.0.0.0, ::, or no
+// host), which Go dials as the local system; written as host:port or with the
+// dns: or passthrough: scheme. A target it cannot read is not local.
+func Local(target string) bool {
+	if strings.HasPrefix(target, "unix:") || strings.HasPrefix(target, "unix-abstract:") {
+		return true
+	}
+	hostport := target
+	if scheme, rest, ok := strings.Cut(target, ":"); ok && (scheme == "dns" || scheme == "passthrough") {
+		hostport = rest
+		if after, ok := strings.CutPrefix(rest, "//"); ok {
+			_, hostport, _ = strings.Cut(after, "/") // drops the authority
+		}
+	}
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		if hostport == "" {
+			return false
+		}
+		host = hostport // no port
+	}
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
 // TransportDescription says how the gateway talks to the Guard, for the banner.

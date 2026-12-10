@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -169,6 +170,45 @@ func mapStrings(v any, f func(string) string) any {
 		}
 	}
 	return v
+}
+
+// providerErrorKind reads a provider's error body, OpenAI's or Anthropic's
+// form, and returns its error type and code, such as ", type
+// authentication_error, code invalid_api_key", or "". Only identifiers are
+// kept: a message can quote part of the key.
+func providerErrorKind(body io.Reader) string {
+	var e struct {
+		Error struct {
+			Type any `json:"type"`
+			Code any `json:"code"`
+		} `json:"error"`
+	}
+	if json.NewDecoder(io.LimitReader(body, 64<<10)).Decode(&e) != nil {
+		return ""
+	}
+	out := ""
+	for _, f := range []struct {
+		name string
+		v    any
+	}{{"type", e.Error.Type}, {"code", e.Error.Code}} {
+		if s, ok := f.v.(string); ok && identifier(s) {
+			out += ", " + f.name + " " + s
+		}
+	}
+	return out
+}
+
+// identifier reports a short word of letters, digits, '_', '-', and '.'.
+func identifier(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.') {
+			return false
+		}
+	}
+	return true
 }
 
 // writeError answers in the caller's wire format.

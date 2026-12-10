@@ -16,15 +16,19 @@ import (
 func keyUserCmd(ctx context.Context, c common, db store.Database, org, cmd, name string, remove, off bool, user string, ttl time.Duration) error {
 	switch cmd {
 	case "require-user":
-		ok, err := db.SetKeyRequireUser(ctx, name, !off)
-		if err != nil {
+		state := map[bool]string{true: "on", false: "off"}[!off]
+		if err := db.Atomically(ctx, func(ctx context.Context) error {
+			ok, err := db.SetKeyRequireUser(ctx, name, !off)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("no active key named or with ID %q", name)
+			}
+			return recordCLI(ctx, db, "key.require_user", name, state)
+		}); err != nil {
 			return err
 		}
-		if !ok {
-			return fmt.Errorf("no active key named or with ID %q", name)
-		}
-		state := map[bool]string{true: "on", false: "off"}[!off]
-		recordCLI(ctx, db, "key.require_user", name, state)
 		if off {
 			fmt.Printf("Key %q accepts requests that name no person again. A running KyGate applies it within a few seconds.\n", name)
 		} else {
@@ -33,14 +37,18 @@ func keyUserCmd(ctx context.Context, c common, db store.Database, org, cmd, name
 		return nil
 	case "user-secret":
 		if remove {
-			ok, err := db.SetKeyUserSecret(ctx, name, nil)
-			if err != nil {
+			if err := db.Atomically(ctx, func(ctx context.Context) error {
+				ok, err := db.SetKeyUserSecret(ctx, name, nil)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return fmt.Errorf("no active key named or with ID %q", name)
+				}
+				return recordCLI(ctx, db, "key.user_secret", name, "removed")
+			}); err != nil {
 				return err
 			}
-			if !ok {
-				return fmt.Errorf("no active key named or with ID %q", name)
-			}
-			recordCLI(ctx, db, "key.user_secret", name, "removed")
 			fmt.Println("Removed. Application user tokens for this key are refused within a few seconds.")
 			return nil
 		}
@@ -53,11 +61,16 @@ func keyUserCmd(ctx context.Context, c common, db store.Database, org, cmd, name
 		return err
 	}
 	if cmd == "user-secret" {
-		secret, k, err := control.CreateUserSecret(ctx, db, master, org, name)
-		if err != nil {
+		var secret string
+		var k store.VirtualKey
+		if err := db.Atomically(ctx, func(ctx context.Context) (err error) {
+			if secret, k, err = control.CreateUserSecret(ctx, db, master, org, name); err != nil {
+				return err
+			}
+			return recordCLI(ctx, db, "key.user_secret", k.Name, "created; shown once")
+		}); err != nil {
 			return err
 		}
-		recordCLI(ctx, db, "key.user_secret", k.Name, "created; shown once")
 		fmt.Printf("Signing secret for user tokens on key %q. It is shown once, and replaces any earlier one:\n\n  %s\n\n", k.Name, secret)
 		fmt.Printf("The application signs a JWT with HS256 under this secret, with sub (the person) and exp (at most %s ahead),\n", identity.MaxAppTokenLife)
 		fmt.Printf("and sends it in the %s header. A running KyGate accepts it within a few seconds.\n", identity.UserHeader)

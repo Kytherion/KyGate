@@ -19,7 +19,7 @@ The contract is [api/proto/guard/v1/guard.proto](../api/proto/guard/v1/guard.pro
 | Path | Contents |
 |---|---|
 | `kygate_guard/server.py` | gRPC server |
-| `kygate_guard/detectors/` | `base.py`: findings and the conversion to UTF-8 byte offsets. `personal_data.py`: recognizers now, ML detection next. `prompt_injection.py`: still empty; injection is detected by a model pack (`runtime/onnx_seq.py`) |
+| `kygate_guard/detectors/` | `base.py`: findings and the conversion to UTF-8 byte offsets. `personal_data.py`: recognizers now, ML detection next. Prompt injection is detected by a model pack (`runtime/onnx_seq.py`), not here |
 | `kygate_guard/pb/` | Code generated from the contract. Do not edit |
 | `tests/` | The Guard against its contract, over a real gRPC connection; packs; and the quality gates of the personal-data and prompt-injection packs, each of which runs when its pack is installed |
 | `kygate_guard/embeddings/` | Embedding and reranking models. Empty files: not built yet |
@@ -72,13 +72,15 @@ With ML detection (optional):
 |---|---|---|
 | `--listen ADDR` | `127.0.0.1:4002` | Address to listen on. Without TLS, keep it on the loopback or a private network |
 | `--tls-cert FILE`, `--tls-key FILE` | none | Serve TLS (also `KYGATE_GUARD_TLS_CERT`, `KYGATE_GUARD_TLS_KEY`) |
-| `--tls-client-ca FILE` | none | Require callers to present a certificate this CA signed: mutual TLS (also `KYGATE_GUARD_TLS_CLIENT_CA`). The gateway's side: `KYGATE_GUARD_TLS_CA`, `KYGATE_GUARD_TLS_CERT`, `KYGATE_GUARD_TLS_KEY` |
+| `--tls-client-ca FILE` | none | Require callers to present a certificate this CA signed: mutual TLS (also `KYGATE_GUARD_TLS_CLIENT_CA`). The gateway's side: `KYGATE_GUARD_TLS_CA`, `KYGATE_GUARD_TLS_CERT`, `KYGATE_GUARD_TLS_KEY`. `kygate guard certs` makes both sides' files. A gateway refuses plain gRPC to a Guard that is not on its machine |
 | `--recognizers FILE` | none | A JSON file of terms and patterns, the base level |
 | `--models DIR` | `KYGATE_GUARD_MODELS`, or `~/.kygate/models` | The model directory; every installed pack in it is loaded |
 | `--no-models` | off | Load no model pack, even if some are installed: recognizers only |
 | `--workers N` | `4` | Requests handled at the same time |
 
-Once the Guard runs, the policy decides which of its types to act on: `kygate policy enable --list`, then `kygate policy enable TYPE...` (or `PROMPT_INJECTION` for the threat). How to connect it to KyGate, the recognizers file format, the data types, and the measured quality: [docs/deployment.md](../docs/deployment.md#the-guard). The container image: `docker build -t kygate-guard:0.1.2 .`, or `--build-arg EXTRAS=ml` for ML detection; packs are mounted on `/models`.
+Once the Guard runs, the policy decides which of its types to act on: `kygate policy enable --list`, then `kygate policy enable TYPE...` (or `PROMPT_INJECTION` for the threat). How to connect it to KyGate, the recognizers file format, the data types, and the measured quality: [docs/deployment.md](../docs/deployment.md#the-guard). The container image: `ghcr.io/kytherion/kygate-guard:VERSION` (recognizers) or `VERSION-ml` (ML detection), signed; or build it: `docker build -t kygate-guard:0.1.2 .`, with `--build-arg EXTRAS=ml` for ML detection. Packs are mounted on `/models`.
+
+**Locked dependencies.** The image installs the exact versions in `requirements.lock` (`requirements-ml.lock` with `EXTRAS=ml`), each checked against its hash, the build backend included (`requirements-build.in`); CI tests the same set. `pyproject.toml` keeps ranges for installs from source; its floors are those of the generated code in `kygate_guard/pb`. After changing a dependency, or to take newer versions, regenerate both files with [uv](https://docs.astral.sh/uv/), using the command at the top of each (add `--upgrade` to take newer versions), then run the tests with each set.
 
 ## Adding a model
 

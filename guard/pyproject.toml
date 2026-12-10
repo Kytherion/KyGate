@@ -9,9 +9,12 @@ description = "KyGate Guard: the ML service that detects personal data and threa
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
+# The floors are those of the generated code in kygate_guard/pb, which refuses
+# an older runtime at import. The Docker image installs the exact versions in
+# requirements.lock (requirements-ml.lock with the ml extra), with their hashes.
 dependencies = [
-  "grpcio>=1.66",
-  "protobuf>=5.28",
+  "grpcio>=1.85.1",
+  "protobuf>=7.35.1",
 ]
 
 [project.optional-dependencies]

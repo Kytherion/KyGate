@@ -582,7 +582,7 @@ message InspectResponse { repeated Finding findings = 1; repeated Threat threats
 - **A complete answer.** On the wire a segment is named by its index in the request. An answer whose finding does not fit its segment, or that lacks a score for a threat asked for on an untrusted segment, is a Guard failure, not a partial result. When the Guard fails in its own code, its answer and the gateway's records keep the error's code, never its message, which could quote the text.
 - **What is scanned.** Injection detection runs only on untrusted segments: user turns, tool results, retrieved documents. The operator's own system prompt is instructions by design. Prose gets the full ML detectors. Source code and tool output get the fast detectors by default, because secrets are the main risk there and name detection raises many false alarms.
 - **Long inputs.** Sliding windows. The gateway sets a deadline on every call; a missed deadline counts as a Guard failure and follows the fail-closed rule. Because findings are memoized, each turn costs only its new content. A conversation is never rescanned from the start.
-- **Placement.** In a small installation the Guard runs next to the gateway and they talk over a Unix socket, or over TCP on the loopback address, which is the default because it works the same on Windows. In a large one it is a separate autoscaled pool reached over mutually authenticated TLS. A gRPC client keeps one long-lived connection and Kubernetes balances per connection, so the gateway must balance per call itself, with a headless service and client-side balancing or with a service mesh. Otherwise one Guard instance receives all the traffic. *As built:* gRPC round robin over the addresses of a headless service, a one-minute maximum connection age on the Guard so new instances are found, and mutual TLS.
+- **Placement.** In a small installation the Guard runs next to the gateway and they talk over a Unix socket, or over TCP on the loopback address, which is the default because it works the same on Windows. In a large one it is a separate autoscaled pool reached over mutually authenticated TLS. A gRPC client keeps one long-lived connection and Kubernetes balances per connection, so the gateway must balance per call itself, with a headless service and client-side balancing or with a service mesh. Otherwise one Guard instance receives all the traffic. *As built:* gRPC round robin over the addresses of a headless service, a one-minute maximum connection age on the Guard so new instances are found, and mutual TLS. The gateway sends the Guard the text it inspects before masking, so it refuses to start with a Guard on another machine reached without TLS, unless the operator says the network is trusted (`--guard-plaintext`); `kygate guard certs` makes the certificates where nothing else does, as in the Compose files.
 - **Extension.** New recognizers (pattern, dictionary, model) are added by configuration. A hook that calls a company's existing data-loss-prevention engine is planned.
 
 ### 4.5 Cache internals
@@ -642,7 +642,7 @@ Every request produces one event: who (organization, team, user, key), what (mod
 - **Durability.** Events are written first to an append-only spool on local disk, then delivered. A crashed gateway loses nothing that reached the spool. Delivery is at-least-once, with event IDs that let the receiving side drop duplicates.
 - **A full spool.** Policy decides: refuse new requests, for installations driven by compliance, or drop events and raise an alert.
 - **Payloads are not logged by default.** Prompt and answer text can be captured in masked form only, encrypted, with a retention period. Logging raw prompts would rebuild the leak KyGate exists to prevent.
-- **Destinations.** The database (SQLite or PostgreSQL), and SIEM export (webhook, syslog, OpenTelemetry), which also feeds a company's own archive or analytics warehouse; KyGate does not run one (section 5.7). *Tamper evidence, as built:* a separate ledger of keyed digests chained by hash, events signed by their gateway, retention and purges recorded in the ledger, and SIEM export of webhook, syslog, and OTLP logs from the ledger.
+- **Destinations.** The database (SQLite or PostgreSQL), and SIEM export (webhook, syslog, OpenTelemetry), which also feeds a company's own archive or analytics warehouse; KyGate does not run one (section 5.7). *Tamper evidence, as built:* a separate ledger of keyed digests chained by hash, events signed by their gateway, retention and purges recorded in the ledger, and SIEM export of webhook, syslog, and OTLP logs from the ledger. An administrator's change and its record in the administration trail are one database transaction: a change that cannot be recorded is not made, and nothing is deleted without its record.
 
 ### 4.9 Control plane and configuration
 
@@ -734,7 +734,8 @@ The conclusion is that 100,000 users is not a raw-throughput problem. A handful 
 | Control service or database | Gateways serve from the last good snapshot. No configuration changes until it returns |
 | Event delivery (the database) | Events queue in the disk spool; a full spool follows the audit policy |
 | One provider | Retry with backoff, then the fallback chain, before the first byte. A failure in mid-stream ends the stream with an error event |
-| One provider key is rate-limited or rejected | The next key for the same provider is tried, before the first byte. With no key left, the provider's error is returned. The console shows the state of the key |
+| One provider key is rate-limited or rejected | The next key for the same provider is tried, before the first byte. With no key left, a rate limit returns the provider's error; a rejected key (401 or 403) returns 502 with KyGate's own message, because the provider's can quote part of the key. The event records the provider's error type and code. The console shows the state of the key |
+| A provider or local server answers with a redirect | Not followed: a redirect would take the key, and with 307 or 308 the prompt, to the address it names. The connection is marked in error and the next key is tried, before the first byte; with no key left, 502 |
 | Local model pool full | A short queue, then overflow to an external tier. Restricted data waits or is refused |
 
 ### 5.5 Latency budget
@@ -794,7 +795,7 @@ Very large fleets often add more infrastructure. KyGate leaves room for it, but 
 | The console or the admin API is reached by the wrong person | Its own port, apart from the model API; local-only by default in Solo; an admin token from the first start, then single sign-on and roles; read-only without sign-on; it shows metadata, never values or provider keys |
 | Logs and telemetry become the leak | Metadata-only events; optional masked capture; no text in traces or metrics |
 | Stored embeddings reveal prompts | Embeddings are computed on masked text; the index is encrypted, filtered per organization, and expiring |
-| A component or dependency is compromised | Mutual TLS and least privilege between roles; models and images pinned by digest; signed releases with a bill of materials |
+| A component or dependency is compromised | Mutual TLS and least privilege between roles; models and images pinned by digest; the Go toolchain pinned and the Guard's dependencies locked with their hashes; signed releases (binaries and images) with a bill of materials and build provenance |
 | Users bypass the gateway | Provider keys exist only in KyGate; network egress rules, described in the deployment guide |
 | Overload and abuse | Size limits, concurrency caps, per-key limits, a deadline on every internal call |
 
@@ -831,9 +832,9 @@ kygate/
 ├── guard/                   # the Python ML service
 │   ├── kygate_guard/
 │   │   ├── server.py        # gRPC server
-│   │   ├── detectors/       # personal data, prompt injection
+│   │   ├── detectors/       # personal-data recognizers (models, prompt injection included, run from packs in runtime/)
 │   │   ├── embeddings/      # embedding and reranking models
-│   │   └── runtime/         # model loading, batching, warm-up
+│   │   └── runtime/         # model-pack runtimes; loading, batching, warm-up
 │   └── pyproject.toml
 ├── web/                     # the console: reports and administration
 ├── deploy/

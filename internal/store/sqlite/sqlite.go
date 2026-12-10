@@ -125,7 +125,7 @@ var migrations = []string{
 
 // Open opens or creates the database and applies pending migrations.
 func Open(path string) (*DB, error) {
-	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -141,6 +141,17 @@ func Open(path string) (*DB, error) {
 
 // Close closes the database.
 func (d *DB) Close() error { return d.db.Close() }
+
+// q is what a statement runs on: the transaction of Atomically when ctx
+// carries one, else the database.
+func (d *DB) q(ctx context.Context) store.Querier { return store.Conn(ctx, d.db) }
+
+// Atomically runs fn in one transaction. It takes the database's write lock
+// at its start (_txlock=immediate), so that a read followed by a write in it
+// never fails on a write another connection made in between.
+func (d *DB) Atomically(ctx context.Context, fn func(ctx context.Context) error) error {
+	return store.Atomic(ctx, d.db, fn)
+}
 
 // migrate applies the migrations a database has not run yet.
 func migrate(db *sql.DB, migrations []string) error {
@@ -183,7 +194,7 @@ func migrate(db *sql.DB, migrations []string) error {
 
 func (d *DB) Meta(ctx context.Context, key string) (string, error) {
 	var v string
-	err := d.db.QueryRowContext(ctx, `SELECT v FROM meta WHERE k = ?`, key).Scan(&v)
+	err := d.q(ctx).QueryRowContext(ctx, `SELECT v FROM meta WHERE k = ?`, key).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", store.ErrNotFound
 	}
@@ -191,7 +202,7 @@ func (d *DB) Meta(ctx context.Context, key string) (string, error) {
 }
 
 func (d *DB) SetMeta(ctx context.Context, key, value string) error {
-	_, err := d.db.ExecContext(ctx, `INSERT INTO meta(k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, key, value)
+	_, err := d.q(ctx).ExecContext(ctx, `INSERT INTO meta(k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, key, value)
 	return err
 }
 
@@ -204,12 +215,12 @@ func (d *DB) ConfigVersion(ctx context.Context) (int64, error) {
 }
 
 func (d *DB) BumpConfigVersion(ctx context.Context) error {
-	_, err := d.db.ExecContext(ctx, `UPDATE meta SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT) WHERE k = 'config_version'`)
+	_, err := d.q(ctx).ExecContext(ctx, `UPDATE meta SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT) WHERE k = 'config_version'`)
 	return err
 }
 
 func (d *DB) CreateKey(ctx context.Context, k store.VirtualKey) error {
-	_, err := d.db.ExecContext(ctx, `INSERT INTO virtual_keys(id, name, hash, prefix, org_id, created_at, project_id, require_user, user_secret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := d.q(ctx).ExecContext(ctx, `INSERT INTO virtual_keys(id, name, hash, prefix, org_id, created_at, project_id, require_user, user_secret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		k.ID, k.Name, k.Hash, k.Prefix, k.OrgID, k.CreatedAt.UnixMilli(), nullable(k.ProjectID), b2i(k.RequireUser), k.UserSecret)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
@@ -221,7 +232,7 @@ func (d *DB) CreateKey(ctx context.Context, k store.VirtualKey) error {
 }
 
 func (d *DB) ListKeys(ctx context.Context) ([]store.VirtualKey, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT id, name, hash, prefix, org_id, created_at, revoked_at, COALESCE(project_id, ''), require_user, user_secret FROM virtual_keys ORDER BY created_at`)
+	rows, err := d.q(ctx).QueryContext(ctx, `SELECT id, name, hash, prefix, org_id, created_at, revoked_at, COALESCE(project_id, ''), require_user, user_secret FROM virtual_keys ORDER BY created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +258,7 @@ func (d *DB) ListKeys(ctx context.Context) ([]store.VirtualKey, error) {
 }
 
 func (d *DB) RevokeKey(ctx context.Context, idOrName string) (bool, error) {
-	res, err := d.db.ExecContext(ctx, `UPDATE virtual_keys SET revoked_at = ? WHERE (id = ? OR name = ?) AND revoked_at IS NULL`,
+	res, err := d.q(ctx).ExecContext(ctx, `UPDATE virtual_keys SET revoked_at = ? WHERE (id = ? OR name = ?) AND revoked_at IS NULL`,
 		time.Now().UnixMilli(), idOrName, idOrName)
 	if err != nil {
 		return false, err
@@ -260,7 +271,7 @@ func (d *DB) RevokeKey(ctx context.Context, idOrName string) (bool, error) {
 }
 
 func (d *DB) PutUser(ctx context.Context, u store.User) error {
-	_, err := d.db.ExecContext(ctx, `INSERT INTO users(email, role, team_id, created_at) VALUES (?, ?, ?, ?)
+	_, err := d.q(ctx).ExecContext(ctx, `INSERT INTO users(email, role, team_id, created_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT(email) DO UPDATE SET role = excluded.role, team_id = excluded.team_id`,
 		strings.ToLower(u.Email), u.Role, nullable(u.TeamID), u.CreatedAt.UnixMilli())
 	return err
@@ -282,7 +293,7 @@ func scanUser(sc interface{ Scan(...any) error }) (store.User, error) {
 }
 
 func (d *DB) GetUser(ctx context.Context, email string) (store.User, error) {
-	u, err := scanUser(d.db.QueryRowContext(ctx, `SELECT email, role, COALESCE(team_id, ''), created_at, last_login FROM users WHERE email = ?`, strings.ToLower(email)))
+	u, err := scanUser(d.q(ctx).QueryRowContext(ctx, `SELECT email, role, COALESCE(team_id, ''), created_at, last_login FROM users WHERE email = ?`, strings.ToLower(email)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, store.ErrNotFound
 	}
@@ -290,7 +301,7 @@ func (d *DB) GetUser(ctx context.Context, email string) (store.User, error) {
 }
 
 func (d *DB) ListUsers(ctx context.Context) ([]store.User, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT email, role, COALESCE(team_id, ''), created_at, last_login FROM users ORDER BY email`)
+	rows, err := d.q(ctx).QueryContext(ctx, `SELECT email, role, COALESCE(team_id, ''), created_at, last_login FROM users ORDER BY email`)
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +318,7 @@ func (d *DB) ListUsers(ctx context.Context) ([]store.User, error) {
 }
 
 func (d *DB) DeleteUser(ctx context.Context, email string) (bool, error) {
-	res, err := d.db.ExecContext(ctx, `DELETE FROM users WHERE email = ?`, strings.ToLower(email))
+	res, err := d.q(ctx).ExecContext(ctx, `DELETE FROM users WHERE email = ?`, strings.ToLower(email))
 	if err != nil {
 		return false, err
 	}
@@ -316,13 +327,13 @@ func (d *DB) DeleteUser(ctx context.Context, email string) (bool, error) {
 }
 
 func (d *DB) TouchUser(ctx context.Context, email string, at time.Time) error {
-	_, err := d.db.ExecContext(ctx, `UPDATE users SET last_login = ? WHERE email = ?`, at.UnixMilli(), strings.ToLower(email))
+	_, err := d.q(ctx).ExecContext(ctx, `UPDATE users SET last_login = ? WHERE email = ?`, at.UnixMilli(), strings.ToLower(email))
 	return err
 }
 
 func (d *DB) CreateSession(ctx context.Context, s store.Session) error {
-	d.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ?`, time.Now().UnixMilli())
-	_, err := d.db.ExecContext(ctx, `INSERT INTO sessions(hash, email, role, team_id, csrf, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+	d.q(ctx).ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ?`, time.Now().UnixMilli())
+	_, err := d.q(ctx).ExecContext(ctx, `INSERT INTO sessions(hash, email, role, team_id, csrf, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		s.Hash, s.Email, s.Role, nullable(s.TeamID), s.CSRF, s.Created.UnixMilli(), s.Expires.UnixMilli())
 	return err
 }
@@ -330,7 +341,7 @@ func (d *DB) CreateSession(ctx context.Context, s store.Session) error {
 func (d *DB) GetSession(ctx context.Context, hash string) (store.Session, error) {
 	var s store.Session
 	var created, expires int64
-	err := d.db.QueryRowContext(ctx, `SELECT hash, email, role, COALESCE(team_id, ''), csrf, created_at, expires_at FROM sessions WHERE hash = ? AND expires_at > ?`,
+	err := d.q(ctx).QueryRowContext(ctx, `SELECT hash, email, role, COALESCE(team_id, ''), csrf, created_at, expires_at FROM sessions WHERE hash = ? AND expires_at > ?`,
 		hash, time.Now().UnixMilli()).Scan(&s.Hash, &s.Email, &s.Role, &s.TeamID, &s.CSRF, &created, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, store.ErrNotFound
@@ -340,17 +351,17 @@ func (d *DB) GetSession(ctx context.Context, hash string) (store.Session, error)
 }
 
 func (d *DB) DeleteSession(ctx context.Context, hash string) error {
-	_, err := d.db.ExecContext(ctx, `DELETE FROM sessions WHERE hash = ?`, hash)
+	_, err := d.q(ctx).ExecContext(ctx, `DELETE FROM sessions WHERE hash = ?`, hash)
 	return err
 }
 
 func (d *DB) DeleteSessionsOf(ctx context.Context, email string) error {
-	_, err := d.db.ExecContext(ctx, `DELETE FROM sessions WHERE email = ?`, strings.ToLower(email))
+	_, err := d.q(ctx).ExecContext(ctx, `DELETE FROM sessions WHERE email = ?`, strings.ToLower(email))
 	return err
 }
 
 func (d *DB) RecordAdmin(ctx context.Context, a store.AdminAction) error {
-	_, err := d.db.ExecContext(ctx, `INSERT INTO admin_actions(id, ts, actor, action, target, detail, data) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+	_, err := d.q(ctx).ExecContext(ctx, `INSERT INTO admin_actions(id, ts, actor, action, target, detail, data) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		adminID(a.ID), a.Time.UnixMilli(), a.Actor, a.Action, a.Target, nullable(a.Detail), nullable(a.Data))
 	return err
 }
@@ -359,7 +370,7 @@ func (d *DB) ListAdmin(ctx context.Context, limit int) ([]store.AdminAction, err
 	if limit <= 0 || limit > 1000000 {
 		limit = 200
 	}
-	rows, err := d.db.QueryContext(ctx, `SELECT COALESCE(id, ''), ts, actor, action, target, COALESCE(detail, ''), COALESCE(data, '') FROM admin_actions ORDER BY ts DESC LIMIT ?`, limit)
+	rows, err := d.q(ctx).QueryContext(ctx, `SELECT COALESCE(id, ''), ts, actor, action, target, COALESCE(detail, ''), COALESCE(data, '') FROM admin_actions ORDER BY ts DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -378,7 +389,7 @@ func (d *DB) ListAdmin(ctx context.Context, limit int) ([]store.AdminAction, err
 }
 
 func (d *DB) CreateTeam(ctx context.Context, t store.Team) error {
-	if _, err := d.db.ExecContext(ctx, `INSERT INTO teams(id, name, org_id, created_at) VALUES (?, ?, ?, ?)`, t.ID, t.Name, t.OrgID, t.CreatedAt.UnixMilli()); err != nil {
+	if _, err := d.q(ctx).ExecContext(ctx, `INSERT INTO teams(id, name, org_id, created_at) VALUES (?, ?, ?, ?)`, t.ID, t.Name, t.OrgID, t.CreatedAt.UnixMilli()); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return fmt.Errorf("a team named %q already exists", t.Name)
 		}
@@ -388,7 +399,7 @@ func (d *DB) CreateTeam(ctx context.Context, t store.Team) error {
 }
 
 func (d *DB) ListTeams(ctx context.Context) ([]store.Team, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT id, name, org_id, created_at FROM teams ORDER BY name`)
+	rows, err := d.q(ctx).QueryContext(ctx, `SELECT id, name, org_id, created_at FROM teams ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -408,13 +419,13 @@ func (d *DB) ListTeams(ctx context.Context) ([]store.Team, error) {
 
 func (d *DB) DeleteTeam(ctx context.Context, name string) (bool, error) {
 	var n int
-	if err := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects p JOIN teams t ON p.team_id = t.id WHERE t.name = ?`, name).Scan(&n); err != nil {
+	if err := d.q(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM projects p JOIN teams t ON p.team_id = t.id WHERE t.name = ?`, name).Scan(&n); err != nil {
 		return false, err
 	}
 	if n > 0 {
 		return false, fmt.Errorf("team %q still has %d projects: move or delete them first", name, n)
 	}
-	res, err := d.db.ExecContext(ctx, `DELETE FROM teams WHERE name = ?`, name)
+	res, err := d.q(ctx).ExecContext(ctx, `DELETE FROM teams WHERE name = ?`, name)
 	if err != nil {
 		return false, err
 	}
@@ -425,7 +436,7 @@ func (d *DB) DeleteTeam(ctx context.Context, name string) (bool, error) {
 }
 
 func (d *DB) CreateProject(ctx context.Context, p store.Project) error {
-	if _, err := d.db.ExecContext(ctx, `INSERT INTO projects(id, name, team_id, org_id, created_at) VALUES (?, ?, ?, ?, ?)`,
+	if _, err := d.q(ctx).ExecContext(ctx, `INSERT INTO projects(id, name, team_id, org_id, created_at) VALUES (?, ?, ?, ?, ?)`,
 		p.ID, p.Name, nullable(p.TeamID), p.OrgID, p.CreatedAt.UnixMilli()); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return fmt.Errorf("a project named %q already exists", p.Name)
@@ -436,7 +447,7 @@ func (d *DB) CreateProject(ctx context.Context, p store.Project) error {
 }
 
 func (d *DB) ListProjects(ctx context.Context) ([]store.Project, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT id, name, COALESCE(team_id, ''), org_id, created_at FROM projects ORDER BY name`)
+	rows, err := d.q(ctx).QueryContext(ctx, `SELECT id, name, COALESCE(team_id, ''), org_id, created_at FROM projects ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -456,13 +467,13 @@ func (d *DB) ListProjects(ctx context.Context) ([]store.Project, error) {
 
 func (d *DB) DeleteProject(ctx context.Context, name string) (bool, error) {
 	var n int
-	if err := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM virtual_keys k JOIN projects p ON k.project_id = p.id WHERE p.name = ? AND k.revoked_at IS NULL`, name).Scan(&n); err != nil {
+	if err := d.q(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM virtual_keys k JOIN projects p ON k.project_id = p.id WHERE p.name = ? AND k.revoked_at IS NULL`, name).Scan(&n); err != nil {
 		return false, err
 	}
 	if n > 0 {
 		return false, fmt.Errorf("project %q still has %d active keys: move or revoke them first", name, n)
 	}
-	res, err := d.db.ExecContext(ctx, `DELETE FROM projects WHERE name = ?`, name)
+	res, err := d.q(ctx).ExecContext(ctx, `DELETE FROM projects WHERE name = ?`, name)
 	if err != nil {
 		return false, err
 	}
@@ -473,7 +484,7 @@ func (d *DB) DeleteProject(ctx context.Context, name string) (bool, error) {
 }
 
 func (d *DB) SetKeyProject(ctx context.Context, idOrName, projectID string) (bool, error) {
-	res, err := d.db.ExecContext(ctx, `UPDATE virtual_keys SET project_id = ? WHERE id = ? OR name = ?`, nullable(projectID), idOrName, idOrName)
+	res, err := d.q(ctx).ExecContext(ctx, `UPDATE virtual_keys SET project_id = ? WHERE id = ? OR name = ?`, nullable(projectID), idOrName, idOrName)
 	if err != nil {
 		return false, err
 	}
@@ -484,7 +495,7 @@ func (d *DB) SetKeyProject(ctx context.Context, idOrName, projectID string) (boo
 }
 
 func (d *DB) PutCredential(ctx context.Context, c store.Credential) error {
-	_, err := d.db.ExecContext(ctx, `INSERT INTO provider_credentials(name, provider, base_url, wrapped_dek, ciphertext, created_at, region)
+	_, err := d.q(ctx).ExecContext(ctx, `INSERT INTO provider_credentials(name, provider, base_url, wrapped_dek, ciphertext, created_at, region)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(name) DO UPDATE SET provider = excluded.provider, base_url = excluded.base_url,
 		  wrapped_dek = excluded.wrapped_dek, ciphertext = excluded.ciphertext, region = excluded.region`,
@@ -496,7 +507,7 @@ func (d *DB) PutCredential(ctx context.Context, c store.Credential) error {
 }
 
 func (d *DB) ListCredentials(ctx context.Context) ([]store.Credential, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT name, provider, base_url, wrapped_dek, ciphertext, created_at, region FROM provider_credentials ORDER BY name`)
+	rows, err := d.q(ctx).QueryContext(ctx, `SELECT name, provider, base_url, wrapped_dek, ciphertext, created_at, region FROM provider_credentials ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -515,7 +526,7 @@ func (d *DB) ListCredentials(ctx context.Context) ([]store.Credential, error) {
 }
 
 func (d *DB) DeleteCredential(ctx context.Context, name string) (bool, error) {
-	res, err := d.db.ExecContext(ctx, `DELETE FROM provider_credentials WHERE name = ?`, name)
+	res, err := d.q(ctx).ExecContext(ctx, `DELETE FROM provider_credentials WHERE name = ?`, name)
 	if err != nil {
 		return false, err
 	}
@@ -567,7 +578,7 @@ func (d *DB) InsertEvents(ctx context.Context, events []store.Event) error {
 	if len(events) == 0 {
 		return nil
 	}
-	tx, err := d.db.BeginTx(ctx, nil)
+	tx, err := store.Begin(ctx, d.db)
 	if err != nil {
 		return err
 	}
@@ -620,7 +631,7 @@ func scanTotals(s interface{ Scan(...any) error }, prefix ...any) (store.Totals,
 }
 
 func (d *DB) Totals(ctx context.Context, r store.Range) (store.Totals, error) {
-	row := d.db.QueryRowContext(ctx, `SELECT `+totalsCols+` FROM events WHERE ts >= ? AND ts < ? AND (? = '' OR team_name = ?)`, r.From.UnixMilli(), r.To.UnixMilli(), r.Team, r.Team)
+	row := d.q(ctx).QueryRowContext(ctx, `SELECT `+totalsCols+` FROM events WHERE ts >= ? AND ts < ? AND (? = '' OR team_name = ?)`, r.From.UnixMilli(), r.To.UnixMilli(), r.Team, r.Team)
 	return scanTotals(row)
 }
 
@@ -652,7 +663,7 @@ func (d *DB) GroupBy(ctx context.Context, r store.Range, by string) ([]store.Gro
 	if by == "day" || by == "hour" {
 		order = "1"
 	}
-	rows, err := d.db.QueryContext(ctx, `SELECT `+expr+`, `+totalsCols+` FROM events WHERE ts >= ? AND ts < ? AND (? = '' OR team_name = ?) GROUP BY 1 ORDER BY `+order, // #nosec G202 -- expr and order come from the fixed cases above; values are placeholders
+	rows, err := d.q(ctx).QueryContext(ctx, `SELECT `+expr+`, `+totalsCols+` FROM events WHERE ts >= ? AND ts < ? AND (? = '' OR team_name = ?) GROUP BY 1 ORDER BY `+order, // #nosec G202 -- expr and order come from the fixed cases above; values are placeholders
 		r.From.UnixMilli(), r.To.UnixMilli(), r.Team, r.Team)
 	if err != nil {
 		return nil, err
@@ -674,7 +685,7 @@ func (d *DB) GroupBy(ctx context.Context, r store.Range, by string) ([]store.Gro
 // Spend sums the cost per key since a time (OP-5): the budget counters are
 // rebuilt from it at start.
 func (d *DB) Spend(ctx context.Context, since time.Time) ([]store.SpendRow, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT COALESCE(key_id, ''), COALESCE(user_id, ''), COALESCE(SUM(cost_usd), 0) FROM events WHERE ts >= ? GROUP BY 1, 2`, since.UnixMilli())
+	rows, err := d.q(ctx).QueryContext(ctx, `SELECT COALESCE(key_id, ''), COALESCE(user_id, ''), COALESCE(SUM(cost_usd), 0) FROM events WHERE ts >= ? GROUP BY 1, 2`, since.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -693,7 +704,7 @@ func (d *DB) Spend(ctx context.Context, since time.Time) ([]store.SpendRow, erro
 // Routing is the routing report (OP-4): the router's shadow decisions, by
 // requested model, cheaper model, and reason.
 func (d *DB) Routing(ctx context.Context, r store.Range) ([]store.RouteRow, error) {
-	rows, err := d.db.QueryContext(ctx, `
+	rows, err := d.q(ctx).QueryContext(ctx, `
 		SELECT COALESCE(NULLIF(model_requested, ''), '(none)'), COALESCE(route_model, ''), route_reason,
 		       COUNT(*), COALESCE(SUM(cost_usd), 0), COALESCE(SUM(route_saving_usd), 0)
 		FROM events
@@ -716,7 +727,7 @@ func (d *DB) Routing(ctx context.Context, r store.Range) ([]store.RouteRow, erro
 
 // NearMisses counts exact-cache near misses per label.
 func (d *DB) NearMisses(ctx context.Context, r store.Range) ([]store.NearMissRow, error) {
-	rows, err := d.db.QueryContext(ctx, `
+	rows, err := d.q(ctx).QueryContext(ctx, `
 		SELECT n.value, COUNT(DISTINCT e.id), SUM(e.cost_usd), COUNT(DISTINCT e.key_id)
 		FROM events e, json_each(e.near_miss) n
 		WHERE e.ts >= ? AND e.ts < ? AND (? = '' OR e.team_name = ?) AND e.near_miss IS NOT NULL
@@ -777,7 +788,7 @@ func (d *DB) Security(ctx context.Context, r store.Range, by string) ([]store.Se
 		SUM(CASE WHEN guard = 'unavailable' THEN 1 ELSE 0 END),
 		SUM(CASE WHEN e.findings IS NOT NULL OR outcome IN ('blocked', 'refused') OR alert THEN 1 ELSE 0 END) AS with_any
 		FROM events e WHERE ts >= ? AND ts < ? AND (? = '' OR team_name = ?) GROUP BY 1 ORDER BY ` + order
-	rows, err := d.db.QueryContext(ctx, q, r.From.UnixMilli(), r.To.UnixMilli(), r.Team, r.Team)
+	rows, err := d.q(ctx).QueryContext(ctx, q, r.From.UnixMilli(), r.To.UnixMilli(), r.Team, r.Team)
 	if err != nil {
 		return nil, err
 	}
@@ -795,7 +806,7 @@ func (d *DB) Security(ctx context.Context, r store.Range, by string) ([]store.Se
 }
 
 func (d *DB) Findings(ctx context.Context, r store.Range) ([]store.FindingRow, error) {
-	rows, err := d.db.QueryContext(ctx, `
+	rows, err := d.q(ctx).QueryContext(ctx, `
 		SELECT json_extract(f.value, '$.type'), json_extract(f.value, '$.action'), json_extract(f.value, '$.applied'),
 		       SUM(json_extract(f.value, '$.count')), COUNT(DISTINCT e.id)
 		FROM events e, json_each(e.findings) f
@@ -895,7 +906,7 @@ func (d *DB) ListEvents(ctx context.Context, f store.EventFilter) ([]store.Event
 		limit = 100
 	}
 	q += ` ORDER BY ts DESC LIMIT ` + strconv.Itoa(limit) // #nosec G202 -- a number from 1 to 500
-	rows, err := d.db.QueryContext(ctx, q, args...)
+	rows, err := d.q(ctx).QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -913,7 +924,7 @@ func (d *DB) ListEvents(ctx context.Context, f store.EventFilter) ([]store.Event
 }
 
 func (d *DB) GetEvent(ctx context.Context, id string) (*store.Event, error) {
-	e, err := scanEvent(d.db.QueryRowContext(ctx, `SELECT `+eventCols+` FROM events WHERE id = ?`, id))
+	e, err := scanEvent(d.q(ctx).QueryRowContext(ctx, `SELECT `+eventCols+` FROM events WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, store.ErrNotFound
 	}
@@ -924,7 +935,7 @@ func (d *DB) GetEvent(ctx context.Context, id string) (*store.Event, error) {
 }
 
 func (d *DB) DeleteEventsBefore(ctx context.Context, t time.Time) (int64, error) {
-	res, err := d.db.ExecContext(ctx, `DELETE FROM events WHERE ts < ?`, t.UnixMilli())
+	res, err := d.q(ctx).ExecContext(ctx, `DELETE FROM events WHERE ts < ?`, t.UnixMilli())
 	if err != nil {
 		return 0, err
 	}
@@ -932,7 +943,7 @@ func (d *DB) DeleteEventsBefore(ctx context.Context, t time.Time) (int64, error)
 }
 
 func (d *DB) SetCredentialRegion(ctx context.Context, name, region string) (bool, error) {
-	res, err := d.db.ExecContext(ctx, `UPDATE provider_credentials SET region = ? WHERE name = ?`, region, name)
+	res, err := d.q(ctx).ExecContext(ctx, `UPDATE provider_credentials SET region = ? WHERE name = ?`, region, name)
 	if err != nil {
 		return false, err
 	}
@@ -950,7 +961,7 @@ func (d *DB) CountEvents(ctx context.Context, f store.PurgeFilter) (int64, error
 	}
 	where, args := f.Where()
 	var n int64
-	err := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE `+where, args...).Scan(&n)
+	err := d.q(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE `+where, args...).Scan(&n)
 	return n, err
 }
 
@@ -963,7 +974,7 @@ func (d *DB) PurgeEvents(ctx context.Context, f store.PurgeFilter) (int64, error
 	if f.PayloadsOnly {
 		q = `UPDATE events SET payload = NULL WHERE ` + where
 	}
-	res, err := d.db.ExecContext(ctx, q, args...)
+	res, err := d.q(ctx).ExecContext(ctx, q, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -971,7 +982,7 @@ func (d *DB) PurgeEvents(ctx context.Context, f store.PurgeFilter) (int64, error
 }
 
 func (d *DB) DeleteAdminBefore(ctx context.Context, t time.Time) (int64, error) {
-	res, err := d.db.ExecContext(ctx, `DELETE FROM admin_actions WHERE ts < ?`, t.UnixMilli())
+	res, err := d.q(ctx).ExecContext(ctx, `DELETE FROM admin_actions WHERE ts < ?`, t.UnixMilli())
 	if err != nil {
 		return 0, err
 	}
@@ -979,7 +990,7 @@ func (d *DB) DeleteAdminBefore(ctx context.Context, t time.Time) (int64, error) 
 }
 
 func (d *DB) DeleteExpiredSessions(ctx context.Context, now time.Time) (int64, error) {
-	res, err := d.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now.UnixMilli())
+	res, err := d.q(ctx).ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now.UnixMilli())
 	if err != nil {
 		return 0, err
 	}
@@ -988,7 +999,7 @@ func (d *DB) DeleteExpiredSessions(ctx context.Context, now time.Time) (int64, e
 
 func (d *DB) RecordCachePurge(ctx context.Context, label string, at time.Time) (int64, error) {
 	var seq int64
-	if err := d.db.QueryRowContext(ctx, `INSERT INTO cache_purges(ts, label) VALUES (?, ?) RETURNING seq`, at.UnixMilli(), label).Scan(&seq); err != nil {
+	if err := d.q(ctx).QueryRowContext(ctx, `INSERT INTO cache_purges(ts, label) VALUES (?, ?) RETURNING seq`, at.UnixMilli(), label).Scan(&seq); err != nil {
 		return 0, err
 	}
 	// Running gateways look for purges when the configuration changes.
@@ -996,7 +1007,7 @@ func (d *DB) RecordCachePurge(ctx context.Context, label string, at time.Time) (
 }
 
 func (d *DB) CachePurgesSince(ctx context.Context, seq int64) ([]store.CachePurge, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT seq, ts, label FROM cache_purges WHERE seq > ? ORDER BY seq LIMIT 10000`, seq)
+	rows, err := d.q(ctx).QueryContext(ctx, `SELECT seq, ts, label FROM cache_purges WHERE seq > ? ORDER BY seq LIMIT 10000`, seq)
 	if err != nil {
 		return nil, err
 	}
@@ -1017,7 +1028,7 @@ func (d *DB) CachePurgesSince(ctx context.Context, seq int64) ([]store.CachePurg
 // ---- end-user identity (AC-3) ----
 
 func (d *DB) SetKeyUserSecret(ctx context.Context, idOrName string, sealed []byte) (bool, error) {
-	res, err := d.db.ExecContext(ctx, `UPDATE virtual_keys SET user_secret = ? WHERE (id = ? OR name = ?) AND revoked_at IS NULL`, sealed, idOrName, idOrName)
+	res, err := d.q(ctx).ExecContext(ctx, `UPDATE virtual_keys SET user_secret = ? WHERE (id = ? OR name = ?) AND revoked_at IS NULL`, sealed, idOrName, idOrName)
 	if err != nil {
 		return false, err
 	}
@@ -1028,7 +1039,7 @@ func (d *DB) SetKeyUserSecret(ctx context.Context, idOrName string, sealed []byt
 }
 
 func (d *DB) SetKeyRequireUser(ctx context.Context, idOrName string, required bool) (bool, error) {
-	res, err := d.db.ExecContext(ctx, `UPDATE virtual_keys SET require_user = ? WHERE (id = ? OR name = ?) AND revoked_at IS NULL`, b2i(required), idOrName, idOrName)
+	res, err := d.q(ctx).ExecContext(ctx, `UPDATE virtual_keys SET require_user = ? WHERE (id = ? OR name = ?) AND revoked_at IS NULL`, b2i(required), idOrName, idOrName)
 	if err != nil {
 		return false, err
 	}
@@ -1053,7 +1064,7 @@ func adminID(id string) string {
 }
 
 func (d *DB) UnsealedEvents(ctx context.Context, limit int) ([]store.Event, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT `+eventCols+` FROM events WHERE sealed = 0 ORDER BY ts, id LIMIT ?`, limit)
+	rows, err := d.q(ctx).QueryContext(ctx, `SELECT `+eventCols+` FROM events WHERE sealed = 0 ORDER BY ts, id LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1074,7 +1085,7 @@ func (d *DB) UnsealedAdmin(ctx context.Context, limit int) ([]store.AdminAction,
 }
 
 func (d *DB) adminRows(ctx context.Context, where string, args ...any) ([]store.AdminAction, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT id, ts, actor, action, target, COALESCE(detail, ''), COALESCE(data, '') FROM admin_actions `+where, args...) // #nosec G202 -- where is fixed text from this file; values are placeholders
+	rows, err := d.q(ctx).QueryContext(ctx, `SELECT id, ts, actor, action, target, COALESCE(detail, ''), COALESCE(data, '') FROM admin_actions `+where, args...) // #nosec G202 -- where is fixed text from this file; values are placeholders
 	if err != nil {
 		return nil, err
 	}
@@ -1093,7 +1104,7 @@ func (d *DB) adminRows(ctx context.Context, where string, args ...any) ([]store.
 }
 
 func (d *DB) Seal(ctx context.Context, entries []store.LedgerEntry, eventIDs, adminIDs []string) error {
-	tx, err := d.db.BeginTx(ctx, nil)
+	tx, err := store.Begin(ctx, d.db)
 	if err != nil {
 		return err
 	}
@@ -1134,7 +1145,7 @@ func scanLedger(s interface{ Scan(...any) error }) (store.LedgerEntry, error) {
 }
 
 func (d *DB) LedgerHead(ctx context.Context) (store.LedgerEntry, error) {
-	e, err := scanLedger(d.db.QueryRowContext(ctx, `SELECT `+ledgerCols+` FROM audit_ledger ORDER BY seq DESC LIMIT 1`))
+	e, err := scanLedger(d.q(ctx).QueryRowContext(ctx, `SELECT `+ledgerCols+` FROM audit_ledger ORDER BY seq DESC LIMIT 1`))
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, store.ErrNotFound
 	}
@@ -1142,7 +1153,7 @@ func (d *DB) LedgerHead(ctx context.Context) (store.LedgerEntry, error) {
 }
 
 func (d *DB) LedgerAfter(ctx context.Context, seq int64, limit int) ([]store.LedgerEntry, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT `+ledgerCols+` FROM audit_ledger WHERE seq > ? ORDER BY seq LIMIT ?`, seq, limit)
+	rows, err := d.q(ctx).QueryContext(ctx, `SELECT `+ledgerCols+` FROM audit_ledger WHERE seq > ? ORDER BY seq LIMIT ?`, seq, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1171,7 +1182,7 @@ func (d *DB) GetEvents(ctx context.Context, ids []string) (map[string]store.Even
 		for j, id := range batch {
 			args[j] = id
 		}
-		rows, err := d.db.QueryContext(ctx, `SELECT `+eventCols+` FROM events WHERE id IN (`+inList(len(batch))+`)`, args...) // #nosec G202 -- fixed columns and placeholders
+		rows, err := d.q(ctx).QueryContext(ctx, `SELECT `+eventCols+` FROM events WHERE id IN (`+inList(len(batch))+`)`, args...) // #nosec G202 -- fixed columns and placeholders
 		if err != nil {
 			return nil, err
 		}
@@ -1209,10 +1220,10 @@ func (d *DB) GetAdmin(ctx context.Context, ids []string) (map[string]store.Admin
 
 func (d *DB) countSealed(ctx context.Context, sealed int) (int64, int64, error) {
 	var ev, ad int64
-	if err := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE sealed = ?`, sealed).Scan(&ev); err != nil {
+	if err := d.q(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE sealed = ?`, sealed).Scan(&ev); err != nil {
 		return 0, 0, err
 	}
-	err := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM admin_actions WHERE sealed = ?`, sealed).Scan(&ad)
+	err := d.q(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM admin_actions WHERE sealed = ?`, sealed).Scan(&ad)
 	return ev, ad, err
 }
 
@@ -1226,7 +1237,7 @@ var _ store.PolicyStore = (*DB)(nil)
 func (d *DB) GetPolicy(ctx context.Context, id string) (store.PolicyDoc, error) {
 	doc := store.PolicyDoc{ID: id}
 	var ts int64
-	err := d.db.QueryRowContext(ctx, `SELECT body, updated_at, updated_by FROM policies WHERE id = ?`, id).Scan(&doc.Body, &ts, &doc.UpdatedBy)
+	err := d.q(ctx).QueryRowContext(ctx, `SELECT body, updated_at, updated_by FROM policies WHERE id = ?`, id).Scan(&doc.Body, &ts, &doc.UpdatedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return doc, store.ErrNotFound
 	}
@@ -1235,7 +1246,7 @@ func (d *DB) GetPolicy(ctx context.Context, id string) (store.PolicyDoc, error) 
 }
 
 func (d *DB) ListPolicies(ctx context.Context) ([]store.PolicyDoc, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT id, body, updated_at, updated_by FROM policies ORDER BY id`)
+	rows, err := d.q(ctx).QueryContext(ctx, `SELECT id, body, updated_at, updated_by FROM policies ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1256,7 +1267,7 @@ func (d *DB) ListPolicies(ctx context.Context) ([]store.PolicyDoc, error) {
 // historyThenChange keeps the current version of a document in the history,
 // then runs change, in one transaction.
 func (d *DB) historyThenChange(ctx context.Context, id, actor string, change func(tx *sql.Tx) (bool, error)) (bool, error) {
-	tx, err := d.db.BeginTx(ctx, nil)
+	tx, err := store.Begin(ctx, d.db)
 	if err != nil {
 		return false, err
 	}
@@ -1265,7 +1276,7 @@ func (d *DB) historyThenChange(ctx context.Context, id, actor string, change fun
 		tx.Rollback()
 		return false, err
 	}
-	ok, err := change(tx)
+	ok, err := change(tx.Tx)
 	if err != nil {
 		tx.Rollback()
 		return false, err

@@ -79,16 +79,30 @@ func (p *Purger) latest(ctx context.Context) (int64, error) {
 	}
 }
 
-// PurgeCache purges by label ("" for every entry) and records the purge for
-// the other processes.
+// PurgeCache records a purge by label ("" for every entry) for every
+// process, then applies it here (Record, then Apply).
 func (p *Purger) PurgeCache(ctx context.Context, label string) (CachePurgeResult, error) {
+	seq, err := p.Record(ctx, label)
+	if err != nil {
+		return CachePurgeResult{}, err
+	}
+	return p.Apply(ctx, label, seq)
+}
+
+// Record records a purge for every process, in the transaction ctx carries
+// if any, so that it can be kept with its record in the audit trail. It comes
+// before any deletion: a purge that could not be finished is applied again
+// with the recorded ones (ApplyRecorded).
+func (p *Purger) Record(ctx context.Context, label string) (int64, error) {
+	return p.DB.RecordCachePurge(ctx, label, time.Now())
+}
+
+// Apply applies a recorded purge in this process. The others apply it when
+// they see it.
+func (p *Purger) Apply(ctx context.Context, label string, seq int64) (CachePurgeResult, error) {
 	r, err := p.apply(ctx, label)
 	if err != nil {
 		return r, err
-	}
-	seq, err := p.DB.RecordCachePurge(ctx, label, time.Now())
-	if err != nil {
-		return r, fmt.Errorf("the cache was purged here, but the purge could not be recorded for the other processes: %w", err)
 	}
 	p.mu.Lock()
 	if seq == p.seen+1 {
@@ -237,14 +251,31 @@ func Retain(ctx context.Context, db store.Database, pol func() *policy.Policy, l
 	}
 }
 
-// RetainOnce applies the retention periods at now.
+// RetainOnce applies the retention periods at now. The deletions and their
+// record are one transaction: when one fails, or the record does, nothing is
+// deleted, and the next run tries again (GV-3).
 func RetainOnce(ctx context.Context, db store.Database, p *policy.Policy, now time.Time, logf func(string, ...any)) {
+	var done []string
+	err := db.Atomically(ctx, func(ctx context.Context) (err error) {
+		done, err = retain(ctx, db, p, now)
+		return err
+	})
+	switch {
+	case err != nil:
+		logf("retention: nothing deleted, tried again at the next run: %v", err)
+	case len(done) > 0:
+		logf("retention: deleted %s", strings.Join(done, ", "))
+	}
+}
+
+func retain(ctx context.Context, db store.Database, p *policy.Policy, now time.Time) ([]string, error) {
 	day := 24 * time.Hour
 	var done []string
 	var cut audit.RetentionData // what the ledger records (GV-3)
+	var failed error
 	report := func(what string, n int64, err error) {
-		if err != nil {
-			logf("retention: %s: %v", what, err)
+		if err != nil && failed == nil {
+			failed = fmt.Errorf("%s: %w", what, err)
 		} else if n > 0 {
 			done = append(done, fmt.Sprintf("%d %s", n, what))
 		}
@@ -278,12 +309,17 @@ func RetainOnce(ctx context.Context, db store.Database, p *policy.Policy, now ti
 	}
 	n, err := db.DeleteExpiredSessions(ctx, now)
 	report("expired sessions", n, err)
-	if len(done) > 0 {
-		msg := strings.Join(done, ", ")
-		logf("retention: deleted %s", msg)
-		data, _ := json.Marshal(cut)
-		db.RecordAdmin(ctx, store.AdminAction{Time: now, Actor: "retention", Action: audit.ActionRetention, Target: "data", Detail: msg, Data: string(data)})
+	if failed != nil {
+		return nil, failed
 	}
+	if len(done) > 0 {
+		data, _ := json.Marshal(cut)
+		a := store.AdminAction{Time: now, Actor: "retention", Action: audit.ActionRetention, Target: "data", Detail: strings.Join(done, ", "), Data: string(data)}
+		if err := db.RecordAdmin(ctx, a); err != nil {
+			return nil, fmt.Errorf("the record of the deletions: %w", err)
+		}
+	}
+	return done, nil
 }
 
 func isPseudonym(s string) bool {

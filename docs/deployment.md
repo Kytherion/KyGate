@@ -112,7 +112,7 @@ The state is `running, ready`, `running, not ready` with the reason, or `stopped
 ```text
 cd deploy/compose/solo
 export ANTHROPIC_API_KEY=...     # and, or, OPENAI_API_KEY
-docker compose up -d             # build and start
+docker compose up -d             # pull (or build) and start
 docker compose logs kygate       # the first start prints the virtual key and the admin token here, once
 docker compose ps                # is it running?
 docker compose stop              # stop; 'docker compose start' starts it again
@@ -120,6 +120,28 @@ docker compose down              # remove the container; the data volume is kept
 ```
 
 The data directory is the volume `kygate-data`, so a container does not share the data of a KyGate started on the host. A volume created before 2026-11-17 by the earlier image may belong to root, and the gateway then stops at start with "unable to open database file": remove it with `docker compose down -v`. Both ports are published on the local machine only. The management commands run inside the container, for example `docker compose exec kygate kygate key create alice` and `docker compose exec kygate kygate admin-token reset`.
+
+The image is `ghcr.io/kytherion/kygate:VERSION`, signed, when that version is published; otherwise, as in a checkout between releases, compose builds it from the source. `docker compose up -d --build` builds from the checkout even when the version is published.
+
+### Verifying a release
+
+A release on GitHub holds the binaries (`kygate_VERSION_OS_ARCH.tar.gz`, `.zip` for Windows; Linux, macOS, and Windows, amd64 and arm64), a bill of materials for each binary (SPDX, `.spdx.json`), `SHA256SUMS`, and its signature `SHA256SUMS.sigstore.json`. The images, for amd64 and arm64, are `ghcr.io/kytherion/kygate:VERSION`, `ghcr.io/kytherion/kygate-guard:VERSION` (recognizers only), and `ghcr.io/kytherion/kygate-guard:VERSION-ml` (with the ML software); each carries its bill of materials and build provenance. Signatures are keyless (Sigstore): the certificate names KyGate's release workflow and the tag, so there is no key to fetch. With [cosign](https://github.com/sigstore/cosign):
+
+```text
+V=0.1.3
+ID="https://github.com/Kytherion/KyGate/.github/workflows/release.yml@refs/tags/v$V"
+ISSUER=https://token.actions.githubusercontent.com
+
+# A download: the signature of the checksums, then the checksums of the files
+cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+
+# An image (it prints the digest to pin it by), and its bill of materials
+cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" ghcr.io/kytherion/kygate:$V
+docker buildx imagetools inspect ghcr.io/kytherion/kygate:$V --format '{{json .SBOM}}'
+```
+
+To run exactly what you checked, pin the image by digest: `image: ghcr.io/kytherion/kygate:0.1.3@sha256:...` in a compose file, `--set image.tag=0.1.3@sha256:...` with Helm. The other images in the compose files and the chart's `dev` stores are pinned by digest already. Binaries are built with the Go version on the `toolchain` line of `go.mod`; the Guard's image installs the exact dependency versions in `guard/requirements.lock` (`requirements-ml.lock` for `-ml`), each checked against its hash.
 
 ## Keys and tokens
 
@@ -286,7 +308,7 @@ threats:
 |---|---|
 | In two terminals | `guard/.venv/Scripts/kygate-guard --listen 127.0.0.1:4002 --recognizers names.json`, then `kygate serve --guard 127.0.0.1:4002` |
 | In the background | `kygate service install --guard-exe guard/.venv/Scripts/kygate-guard.exe --guard-args "--recognizers C:\\path\\names.json"`. The service runs and supervises both; `kygate service status` shows a Guard line. The Guard listens on `127.0.0.1:4002` unless `--guard-listen` says otherwise |
-| In a container | `KYGATE_GUARD=guard:4002 docker compose --profile guard up -d` in `deploy/compose/solo`. For ML detection, build with `KYGATE_GUARD_EXTRAS=ml docker compose --profile guard build guard`, then pull the default pack once into the `kygate-models` volume: `docker compose --profile guard run --rm guard models pull` (add `personal-data` for that add-on) |
+| In a container | `KYGATE_GUARD=guard:4002 docker compose --profile guard up -d` in `deploy/compose/solo`, over mutual TLS with certificates the file makes. For ML detection, use the image with the ML software: put `KYGATE_GUARD_EXTRAS=ml` in a `.env` file next to the compose file (every compose command must see it; it picks the `-ml` image, or builds it), then pull the default pack once into the `kygate-models` volume: `docker compose --profile guard run --rm guard models pull` (add `personal-data` for that add-on) |
 
 **What KyGate does with it:**
 
@@ -305,7 +327,11 @@ threats:
 - **The console's Protection page:** the Guard's state, the types it finds, its calls, failures, average latency, and last error, the findings memo, and what happens while it does not answer. With a threat rule: the injection attempts, and the rule itself. Overview and Setup show a warning when the policy needs a Guard that is not ready.
 - **The Requests page:** a request refused because the Guard was unavailable shows the outcome `refused` and the reason.
 
-**Security:** by default the gateway and the Guard talk over plain gRPC. Keep the Guard on the same machine, on the loopback address (the default), or in the same Compose network. For a Guard on another machine, use TLS or mutual TLS: the Guard's `--tls-*` options, and `KYGATE_GUARD_TLS_*` on the gateway ([Reference](#reference)).
+**Security:** the gateway sends the Guard the text it inspects, before masking. On the same machine (the loopback address, the default, or a Unix socket) they talk over plain gRPC. A Guard anywhere else needs TLS, and KyGate refuses to start without it:
+
+- **Mutual TLS** is the Guard's `--tls-cert`, `--tls-key`, and `--tls-client-ca`, and `KYGATE_GUARD_TLS_CA`, `KYGATE_GUARD_TLS_CERT`, and `KYGATE_GUARD_TLS_KEY` on the gateway ([Reference](#reference)). `kygate guard certs --out DIR --host NAMES` makes the five files, valid ten years by default, and prints both sides' settings; the CA's own key is not kept, so new names or a renewal mean new files (`--force`) and a restart of both sides.
+- **The Compose files** do this by themselves: with `--profile guard`, a one-time `guard-tls` service makes the certificates into the `guard-tls` volume, and KyGate and the Guard use them. To make new ones, remove that volume. **The Helm chart** makes its own (`guard.tls`).
+- **Plain gRPC across a network** only on a network you trust: `kygate serve --guard-plaintext` (`KYGATE_GUARD_PLAINTEXT=1`). The Helm chart sets it when `guard.tls.enabled` is `false`.
 
 ## Output inspection
 
@@ -377,7 +403,7 @@ kygate key move old-key --project ledger           # --project "" takes a key ou
 kygate team list | project list | key list
 ```
 
-A running KyGate applies a change within a few seconds. A team with projects, or a project with active keys, cannot be deleted.
+A running KyGate applies a change within a few seconds. A team with projects, or a project with active keys, cannot be deleted. Every change, from the command line, the admin API, the console, or SCIM, is written in one database transaction with its record in the administration trail: when the record cannot be written (a full disk, a lost database connection), the change is refused (500 from the API) and nothing of it is kept. A policy file, which is not in the database, is written last, once its record is.
 
 **Policies per level.** The organization's policy stays `policy.yaml`. Next to it, a `policies/` folder may hold a file per team, project, or key, containing only what that level changes:
 
@@ -414,7 +440,7 @@ budgets:
 | `POST /api/v1/admin/purge/events`, `POST /api/v1/admin/purge/cache` | Purges ([Data handling](#purges)); admin and security |
 | `GET /api/v1/admin/audit`, `POST /api/v1/admin/audit/verify` | Enterprise. The audit ledger's head, what waits to be sealed, each SIEM destination's state; a full verification, recorded in the trail ([Audit integrity](#audit-integrity-and-siem-export)); admin and security |
 | `GET /api/v1/admin/policies`, `GET`/`PUT`/`DELETE /api/v1/admin/policies/{id}` | Policy files: `org`, `team-NAME`, `project-NAME`, `key-NAME`. A file that would not load is refused (422); the previous version is kept as `.bak`; a deleted file is kept as `.bak` |
-| `GET /api/v1/admin/log` | The audit trail of administration: who (a person, the admin token, or the command line), what, when, including sign-ins and refused sign-ins. Never a secret. Admin and security |
+| `GET /api/v1/admin/log` | The audit trail of administration: who (a person, the admin token, or the command line), what, when, including sign-ins and refused sign-ins. Never a secret. A change or a sign-in is kept only with its record. Admin and security |
 | `GET /api/v1/admin/users`, `PUT /api/v1/admin/users/{email}` `{"role","team"}`, `DELETE /api/v1/admin/users/{email}` | Enterprise. People who sign in (admin) |
 
 **Reports:** the Usage page adds "By team" and "By project" when the hierarchy is used, and the budgets card lists teams and projects with their own budgets.
@@ -535,7 +561,7 @@ What KyGate keeps, for how long, where requests may go, and how to delete data b
 
 ### Retention
 
-The organization's policy sets a period for each kind of data, under `audit:`. The control process (or the only process, in Solo) applies them once an hour and records what it deleted in the administration trail.
+The organization's policy sets a period for each kind of data, under `audit:`. The control process (or the only process, in Solo) applies them once an hour and records what it deleted in the administration trail, in the same transaction: when a deletion or the record fails, nothing is deleted, and the next run tries again.
 
 | Setting | Starter policy | Without the setting | What it deletes |
 |---|---|---|---|
@@ -573,7 +599,7 @@ data:
 | Every cache entry | `kygate purge cache --all [--yes]` | `{"all": true}` |
 
 - **Every purge says what it will delete and asks first.** The command line counts the events and asks (`--yes` skips the question); the API counts with `"dry_run": true`; the console counts, then asks. A purge that names nothing is refused.
-- **Each purge is recorded** in the administration trail, with what it selected and how much it deleted, never a value.
+- **Each purge is recorded** in the administration trail, with what it selected, never a value. An event purge and its record are one transaction, with the number deleted. A cache purge is recorded first, for every process and in the trail; only then are entries deleted. Either way, nothing is deleted without its record.
 - **Events:** dates are `YYYY-MM-DD` (UTC) or RFC 3339; `from` is included, `to` is not. Deleted events leave the reports. Budget counters keep their current values, but a restart rebuilds them from the events, so a purge of this month's events lowers the spend they count.
 - **Cache tags:** an application names tags with the request header `X-KyGate-Cache-Tags: docs-v3, faq` (up to 8 tags of 1 to 64 letters, digits, and `. _ : / -`). The answer it stores carries them; a later request that hits that answer does not add its own. A request with an invalid tag is served but not cached, so that no answer is stored without the tags its application expects to purge by. Every stored answer is also labelled with the key that stored it.
 - **The cache store never holds a tag or a key ID in clear:** labels are keyed hashes under the organization's key.
@@ -663,10 +689,9 @@ The chart in [deploy/helm/kygate](../deploy/helm/kygate) runs the Enterprise lay
 
 Pods run as non-root users with a read-only root filesystem, no capabilities, and the runtime's seccomp profile. Probes: `/healthz` and `/readyz` on the gateways, `/healthz` on the console's port; a startup probe gives a starting pod time to wait for PostgreSQL (up to two minutes) and for the control process.
 
-**Try it** (any cluster; kind works):
+**Try it** (any cluster; kind works). The chart pulls the signed images from `ghcr.io/kytherion` ([Verifying a release](#verifying-a-release)); for a version not published yet, build them from the checkout under those names and load or push them first: `docker build -t ghcr.io/kytherion/kygate:0.1.2 .` and `docker build -t ghcr.io/kytherion/kygate-guard:0.1.2 guard/`.
 
 ```text
-docker build -t kygate:0.1.2 . && docker build -t kygate-guard:0.1.2 guard/   # then load or push them
 kubectl create namespace kygate
 kubectl -n kygate create secret generic kygate-providers --from-literal=OPENAI_API_KEY=sk-...
 helm install kygate deploy/helm/kygate -n kygate --set dev.enabled=true --set providers.envFromSecrets={kygate-providers}
@@ -678,7 +703,7 @@ kubectl -n kygate logs deploy/kygate-control | grep -E 'Virtual key|Admin token'
 1. **Stores:** a Secret with `KYGATE_DATABASE_URL` (PostgreSQL), `KYGATE_COUNTERS_URL` (Valkey, `noeviction`, persistent), and `KYGATE_CACHE_URL` (another Valkey, `allkeys-lru`); `stores.existingSecret` names it.
 2. **Master key:** every pod needs the same one. In the Community edition, store 32 random bytes, base64, as `KYGATE_MASTER_KEY` in a Secret (`masterKey.existingSecret`, `masterKey.secretKey: KYGATE_MASTER_KEY`). In the Enterprise edition, make it wrapped, once, from a workstation that can reach the key-management service: `kygate master-key new --kms URI` prints a line to store as `KYGATE_MASTER_KEY_WRAPPED` in a Secret (`masterKey.existingSecret`, `masterKey.secretKey: KYGATE_MASTER_KEY_WRAPPED`). The pods unwrap it with their own identity: set `extraEnv.KYGATE_KMS` to how they log in, for example `hashivault://kygate?auth=kubernetes&role=kygate` with `kms.vaultAddr`, or a cloud's workload identity through `serviceAccount.annotations`. `KYGATE_KMS` at start overrides the login recorded in the wrapped key; it must name the same key.
 3. **Provider keys:** Secrets in `providers.envFromSecrets`, or stored from the console.
-4. **The Guard:** `guard.enabled: true`. Mutual TLS is on by default, with certificates the chart generates once and keeps across upgrades; or `guard.tls.existingSecret` names a Secret with `ca.crt`, `tls.crt`, `tls.key` (the Guard's, for the service's DNS names) and `client.crt`, `client.key` (the gateways'), from cert-manager for example. Recognizers go in `guard.recognizers` (JSON text); model packs come from a volume where `kygate-guard models pull` put them (`guard.models.existingClaim`). Nothing is downloaded at start.
+4. **The Guard:** `guard.enabled: true`. Mutual TLS is on by default, with certificates the chart generates once and keeps across upgrades; or `guard.tls.existingSecret` names a Secret with `ca.crt`, `tls.crt`, `tls.key` (the Guard's, for the service's DNS names) and `client.crt`, `client.key` (the gateways'), from cert-manager for example. Recognizers go in `guard.recognizers` (JSON text); model packs come from a volume where `kygate-guard models pull` put them (`guard.models.existingClaim`). Nothing is downloaded at start. The image with the ML software is the `-ml` one: `guard.image.tag: 0.1.2-ml`.
 5. **Autoscaling** uses CPU and needs metrics-server.
 6. **Ingress:** `gateway.ingress` with buffering off for streams (the nginx annotations are the defaults); the console on its own host through `control.ingress`, or kept internal.
 
@@ -728,6 +753,7 @@ OTEL_SERVICE_NAME=kygate                                # the default
 | `--guard`, `KYGATE_GUARD` | none | Address of the Guard, such as `127.0.0.1:4002` ([The Guard](#the-guard)) |
 | `--guard-timeout`, `KYGATE_GUARD_TIMEOUT` | `5s` | Deadline of one call to the Guard; a slower answer counts as the Guard being unavailable |
 | `KYGATE_GUARD_TLS_CA`, `KYGATE_GUARD_TLS_CERT`, `KYGATE_GUARD_TLS_KEY`, `KYGATE_GUARD_TLS_SERVER_NAME` | plain gRPC | TLS to the Guard with this CA, and mutual TLS with this client certificate and key. Calls are spread over every address the Guard's name resolves to |
+| `--guard-plaintext`, `KYGATE_GUARD_PLAINTEXT=1` | off | Allows plain gRPC to a Guard that is not on this machine, on a network you trust. Without it, such a Guard needs `KYGATE_GUARD_TLS_CA`, or KyGate does not start ([The Guard](#the-guard)) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` and the other `OTEL_*` variables | Traces off | Sends OpenTelemetry traces to an OTLP/HTTP collector ([Traces and metrics](#traces-and-metrics)) |
 | `OPENAI_API_KEY[_<SUFFIX>]`, `OPENAI_BASE_URL` | | OpenAI keys; an OpenAI-compatible service through the base URL |
 | `ANTHROPIC_API_KEY[_<SUFFIX>]`, `ANTHROPIC_BASE_URL` | | Anthropic keys |
@@ -742,6 +768,7 @@ Solo runs every role in one process (`--role=all`). The Team profile runs the ga
 | `kygate service install [--data-dir D] [--listen A] [--console-listen A] [--policy F] [--name N]` | Runs KyGate in the background: started now and at every logon, restarted after a crash |
 | `kygate service install ... --guard-exe PATH [--guard-args ARGS] [--guard-listen A]` | The same, with the Guard run and supervised next to the gateway |
 | `kygate service status` | Says whether the background KyGate is running and ready, and where its console and logs are |
+| `kygate guard certs --out DIR [--host NAMES] [--days 3650] [--force]` | Makes the certificates for mutual TLS between the gateways and a Guard on another machine: `ca.crt`, `guard.crt` and `guard.key` (for the names in `--host`, `localhost,127.0.0.1` by default), and `gateway.crt` and `gateway.key`. Keeps the files already in DIR unless `--force` |
 | `kygate service start`, `stop`, `restart` | Starts, stops gracefully, or restarts the background KyGate |
 | `kygate service uninstall` | Stops the background KyGate and removes it from the system. The data is kept |
 | `kygate key create NAME [--project P]`, `key list`, `key revoke NAME\|ID`, `key move NAME --project P` | Virtual keys. A running KyGate picks up changes within 2 seconds |
@@ -912,7 +939,8 @@ The master key protects the stored provider keys and the cache entries. On a sin
 | Event delivery (the database) | Events queue in the disk spool; a full spool follows the audit policy |
 | A SIEM destination (Enterprise) | Its records wait in the ledger; it is retried with a growing delay and catches up from its cursor. Requests are never slowed |
 | One provider | Retry with backoff, then the fallback chain, before the first byte. A mid-stream failure ends the stream with an error event |
-| One provider key is rate-limited or rejected | The next key for the same provider is tried, before the first byte. With no key left, the provider's error is returned. The console shows the state of the key |
+| One provider key is rate-limited or rejected | The next key for the same provider is tried, before the first byte. With no key left, a rate limit returns the provider's error; a rejected key (401 or 403) returns 502 with KyGate's own message, because the provider's can quote part of the key. The event records the provider's error type and code. The console shows the state of the key |
+| A provider or local server answers with a redirect | KyGate does not follow it: a redirect would take the key, and with 307 or 308 the prompt, to the address it names. The connection is marked in error and the next key is tried, before the first byte; with no key left, the caller gets 502. Set the base URL to the address that answers, for example `https://` when `http://` redirects there |
 | Local model pool full | A short queue, then overflow to an external tier. Restricted data waits or is refused |
 
 ## Latency targets

@@ -97,6 +97,10 @@ key-management service, provider keys, and the Guard link. */}}
   value: /etc/kygate/guard-tls/client.crt
 - name: KYGATE_GUARD_TLS_KEY
   value: /etc/kygate/guard-tls/client.key
+{{- else }}
+{{- /* guard.tls.enabled: false is the operator's word that the network is trusted. */}}
+- name: KYGATE_GUARD_PLAINTEXT
+  value: "1"
 {{- end }}
 {{- end }}
 {{- end -}}
