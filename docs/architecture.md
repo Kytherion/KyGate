@@ -642,7 +642,7 @@ Every request produces one event: who (organization, team, user, key), what (mod
 - **Durability.** Events are written first to an append-only spool on local disk, then delivered. A crashed gateway loses nothing that reached the spool. Delivery is at-least-once, with event IDs that let the receiving side drop duplicates.
 - **A full spool.** Policy decides: refuse new requests, for installations driven by compliance, or drop events and raise an alert.
 - **Payloads are not logged by default.** Prompt and answer text can be captured in masked form only, encrypted, with a retention period. Logging raw prompts would rebuild the leak KyGate exists to prevent.
-- **Destinations.** The database (SQLite or PostgreSQL), and SIEM export (webhook, syslog, OpenTelemetry), which also feeds a company's own archive or analytics warehouse; KyGate does not run one (section 5.7). *Tamper evidence, as built:* a separate ledger of keyed digests chained by hash, events signed by their gateway, retention and purges recorded in the ledger, and SIEM export of webhook, syslog, and OTLP logs from the ledger.
+- **Destinations.** The database (SQLite or PostgreSQL), and SIEM export (webhook, syslog, OpenTelemetry), which also feeds a company's own archive or analytics warehouse; KyGate does not run one (section 5.7). *Tamper evidence, as built:* a separate ledger of keyed digests chained by hash, events signed by their gateway, retention and purges recorded in the ledger, and SIEM export of webhook, syslog, and OTLP logs from the ledger. An administrator's change and its record in the administration trail are one database transaction: a change that cannot be recorded is not made, and nothing is deleted without its record.
 
 ### 4.9 Control plane and configuration
 

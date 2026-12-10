@@ -146,6 +146,12 @@ type ConfigStore interface {
 	// DeleteSessionsOf ends every session of a person, when they are removed.
 	DeleteSessionsOf(ctx context.Context, email string) error
 
+	// Atomically runs fn in one transaction: every call on this store that
+	// fn makes with the context it receives takes effect, or none does, when
+	// fn returns an error. An administrator's change and its record go
+	// through it, so that no change is left without its record (GV-3).
+	Atomically(ctx context.Context, fn func(ctx context.Context) error) error
+
 	// The audit trail of administration (GV-3).
 	RecordAdmin(ctx context.Context, a AdminAction) error
 	ListAdmin(ctx context.Context, limit int) ([]AdminAction, error)

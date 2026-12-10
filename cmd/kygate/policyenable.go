@@ -188,7 +188,7 @@ func policyEnable(args []string) error {
 			return errors.New("nothing was changed")
 		}
 	}
-	if err := docs.Put(policy.OrgDoc, out, "command line"); err != nil {
+	if err := docs.Put(context.Background(), policy.OrgDoc, out, "command line"); err != nil {
 		return err
 	}
 	fmt.Println("Written; the previous version is kept (a .bak file, or the database's history). A running KyGate uses the new policy within a few seconds.")

@@ -87,13 +87,20 @@ func (c *Console) adminPurgeEvents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"matched": n, "deleted": 0, "dry_run": true})
 		return
 	}
-	del, err := c.Events.PurgeEvents(r.Context(), f)
+	// The events and the configuration share one database: the deletion
+	// and its record are one transaction (GV-3).
+	var del int64
+	data, _ := json.Marshal(f)
+	err = c.atomically(r, func(ctx context.Context) (err error) {
+		if del, err = c.Events.PurgeEvents(ctx, f); err != nil {
+			return err
+		}
+		return c.recordData(ctx, r, "purge.events", in.Describe(), fmt.Sprintf("%d deleted", del), string(data))
+	})
 	if err != nil {
-		apiError(w, 500, err.Error())
+		failed(w, err, 500)
 		return
 	}
-	data, _ := json.Marshal(f)
-	c.recordData(r, "purge.events", in.Describe(), fmt.Sprintf("%d deleted", del), string(data))
 	writeJSON(w, map[string]any{"matched": n, "deleted": del})
 }
 
@@ -121,12 +128,25 @@ func (c *Console) adminPurgeCache(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, err.Error())
 		return
 	}
-	res, err := c.Purger.PurgeCache(r.Context(), label)
+	// The purge is recorded first, for every process and in the audit
+	// trail, in one transaction; only then are entries deleted here. A
+	// deletion is never left without its record (GV-3).
+	var seq int64
+	err = c.atomically(r, func(ctx context.Context) (err error) {
+		if seq, err = c.Purger.Record(ctx, label); err != nil {
+			return err
+		}
+		return c.record(ctx, r, "purge.cache", target, "every process deletes the matching entries")
+	})
 	if err != nil {
-		apiError(w, 500, err.Error())
+		failed(w, err, 500)
 		return
 	}
-	c.record(r, "purge.cache", target, fmt.Sprintf("%d exact, %d semantic entries deleted", res.Exact, res.Semantic))
+	res, err := c.Purger.Apply(r.Context(), label, seq)
+	if err != nil {
+		apiError(w, 500, "the purge is recorded, and every process applies it; here it failed, and is tried again with the next change: "+err.Error())
+		return
+	}
 	writeJSON(w, res)
 }
 

@@ -3,10 +3,13 @@ package control
 // The admin API (GV-1, AC-4, AC-5): the hierarchy, virtual keys,
 // provider keys, and policy files, written behind the admin token on the
 // console's own port. It serves the command line, scripts, and the console's
-// Administration page for signed-in roles (architecture §3.8). Every change is recorded in the audit trail of administration.
+// Administration page for signed-in roles (architecture §3.8). Every change is
+// recorded in the audit trail of administration, in the same transaction as
+// the change: both are kept, or neither (GV-3).
 // A provider key is accepted, sealed, and never returned or recorded.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,23 +59,90 @@ func (c *Console) adminRoutes(api *http.ServeMux) {
 	c.auditRoutes(api)
 }
 
-func (c *Console) record(r *http.Request, action, target, detail string) {
-	c.recordData(r, action, target, detail, "")
+// notRecorded is a change undone because its record in the audit trail could
+// not be written: a change is kept with its record, or not at all (GV-3).
+type notRecorded struct{ err error }
+
+func (e notRecorded) Error() string {
+	return "nothing was changed: the change could not be recorded in the audit trail: " + e.err.Error()
+}
+
+func (e notRecorded) Unwrap() error { return e.err }
+
+// atomically makes a change and its record in one transaction of the
+// configuration store. change makes every store call with the context it
+// receives and records the change with record or recordData. A failed commit
+// keeps nothing and counts as a record that could not be written.
+func (c *Console) atomically(r *http.Request, change func(ctx context.Context) error) error {
+	var changeErr error
+	var done []string
+	ctx := context.WithValue(r.Context(), recordedKey{}, &done)
+	err := c.Config.Atomically(ctx, func(ctx context.Context) error {
+		changeErr = change(ctx)
+		return changeErr
+	})
+	if err != nil && changeErr == nil {
+		return notRecorded{err}
+	}
+	if err == nil && c.Logf != nil {
+		for _, d := range done {
+			c.Logf("admin: %s", d)
+		}
+	}
+	return err
+}
+
+// recordedKey holds the actions recorded in a transaction of atomically,
+// logged once it commits.
+type recordedKey struct{}
+
+// record records an administrator's action in the transaction ctx carries
+// (atomically). Its error, a notRecorded, undoes the change.
+func (c *Console) record(ctx context.Context, r *http.Request, action, target, detail string) error {
+	return c.recordData(ctx, r, action, target, detail, "")
 }
 
 // recordData records an action with machine-readable data for the audit
 // ledger, such as a purge's filter.
-func (c *Console) recordData(r *http.Request, action, target, detail, data string) {
+func (c *Console) recordData(ctx context.Context, r *http.Request, action, target, detail, data string) error {
+	if err := c.Config.RecordAdmin(ctx, c.action(r, action, target, detail, data)); err != nil {
+		if c.Logf != nil {
+			c.Logf("admin: %s %s refused: it could not be recorded: %v", action, target, err)
+		}
+		return notRecorded{err}
+	}
+	if done, ok := ctx.Value(recordedKey{}).(*[]string); ok {
+		*done = append(*done, action+" "+target)
+	} else if c.Logf != nil {
+		c.Logf("admin: %s %s", action, target)
+	}
+	return nil
+}
+
+func (c *Console) action(r *http.Request, action, target, detail, data string) store.AdminAction {
 	actor := PrincipalOf(r).Actor
 	if actor == "" {
 		actor = TokenActor
 	}
-	if err := c.Config.RecordAdmin(r.Context(), store.AdminAction{Time: time.Now(), Actor: actor, Action: action, Target: target, Detail: detail, Data: data}); err != nil && c.Logf != nil {
-		c.Logf("admin: could not record %s %s: %v", action, target, err)
+	return store.AdminAction{Time: time.Now(), Actor: actor, Action: action, Target: target, Detail: detail, Data: data}
+}
+
+// note records an action that changes nothing, such as a check of the
+// ledger or a refused sign-in: when the record fails, it is logged.
+func (c *Console) note(ctx context.Context, a store.AdminAction) {
+	if err := c.Config.RecordAdmin(ctx, a); err != nil && c.Logf != nil {
+		c.Logf("admin: could not record %s %s: %v", a.Action, a.Target, err)
 	}
-	if c.Logf != nil {
-		c.Logf("admin: %s %s", action, target)
+}
+
+// failed answers a refused change: status, or 500 when the change was undone
+// because it could not be recorded.
+func failed(w http.ResponseWriter, err error, status int) {
+	var nr notRecorded
+	if errors.As(err, &nr) {
+		status = 500
 	}
+	apiError(w, status, err.Error())
 }
 
 func readJSON(r *http.Request, v any) error {
@@ -175,11 +245,16 @@ func (c *Console) adminCreateTeam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t := store.Team{ID: identity.NewID("team_"), Name: in.Name, OrgID: c.OrgID, CreatedAt: time.Now()}
-	if err := c.Config.CreateTeam(r.Context(), t); err != nil {
-		apiError(w, 409, err.Error())
+	err := c.atomically(r, func(ctx context.Context) error {
+		if err := c.Config.CreateTeam(ctx, t); err != nil {
+			return err
+		}
+		return c.record(ctx, r, "team.create", in.Name, "")
+	})
+	if err != nil {
+		failed(w, err, 409)
 		return
 	}
-	c.record(r, "team.create", in.Name, "")
 	w.WriteHeader(201)
 	writeJSON(w, t)
 }
@@ -189,14 +264,19 @@ func (c *Console) adminDeleteTeam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	ok, err := c.Config.DeleteTeam(r.Context(), name)
+	var ok bool
+	err := c.atomically(r, func(ctx context.Context) (err error) {
+		if ok, err = c.Config.DeleteTeam(ctx, name); err != nil || !ok {
+			return err
+		}
+		return c.record(ctx, r, "team.delete", name, "")
+	})
 	switch {
 	case err != nil:
-		apiError(w, 409, err.Error())
+		failed(w, err, 409)
 	case !ok:
 		apiError(w, 404, fmt.Sprintf("no team named %q", name))
 	default:
-		c.record(r, "team.delete", name, "")
 		w.WriteHeader(204)
 	}
 }
@@ -234,11 +314,16 @@ func (c *Console) adminCreateProject(w http.ResponseWriter, r *http.Request) {
 		}
 		p.TeamID = id
 	}
-	if err := c.Config.CreateProject(r.Context(), p); err != nil {
-		apiError(w, 409, err.Error())
+	err := c.atomically(r, func(ctx context.Context) error {
+		if err := c.Config.CreateProject(ctx, p); err != nil {
+			return err
+		}
+		return c.record(ctx, r, "project.create", in.Name, "team "+orNone(in.Team))
+	})
+	if err != nil {
+		failed(w, err, 409)
 		return
 	}
-	c.record(r, "project.create", in.Name, "team "+orNone(in.Team))
 	w.WriteHeader(201)
 	writeJSON(w, p)
 }
@@ -255,14 +340,19 @@ func (c *Console) adminDeleteProject(w http.ResponseWriter, r *http.Request) {
 	if !c.mayManageProject(w, r, name) {
 		return
 	}
-	ok, err := c.Config.DeleteProject(r.Context(), name)
+	var ok bool
+	err := c.atomically(r, func(ctx context.Context) (err error) {
+		if ok, err = c.Config.DeleteProject(ctx, name); err != nil || !ok {
+			return err
+		}
+		return c.record(ctx, r, "project.delete", name, "")
+	})
 	switch {
 	case err != nil:
-		apiError(w, 409, err.Error())
+		failed(w, err, 409)
 	case !ok:
 		apiError(w, 404, fmt.Sprintf("no project named %q", name))
 	default:
-		c.record(r, "project.delete", name, "")
 		w.WriteHeader(204)
 	}
 }
@@ -302,19 +392,24 @@ func (c *Console) adminCreateKey(w http.ResponseWriter, r *http.Request) {
 		}
 		pid = id
 	}
-	secret, k, err := identity.CreateKey(r.Context(), c.Config, in.Name, c.OrgID)
+	var secret string
+	var k store.VirtualKey
+	err := c.atomically(r, func(ctx context.Context) (err error) {
+		if secret, k, err = identity.CreateKey(ctx, c.Config, in.Name, c.OrgID); err != nil {
+			return err
+		}
+		if pid != "" {
+			if _, err := c.Config.SetKeyProject(ctx, k.ID, pid); err != nil {
+				return err
+			}
+			k.ProjectID = pid
+		}
+		return c.record(ctx, r, "key.create", in.Name, "project "+orNone(in.Project))
+	})
 	if err != nil {
-		apiError(w, 409, err.Error())
+		failed(w, err, 409)
 		return
 	}
-	if pid != "" {
-		if _, err := c.Config.SetKeyProject(r.Context(), k.ID, pid); err != nil {
-			apiError(w, 500, err.Error())
-			return
-		}
-		k.ProjectID = pid
-	}
-	c.record(r, "key.create", in.Name, "project "+orNone(in.Project))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(201)
 	writeJSON(w, map[string]any{"key": secret, "id": k.ID, "name": k.Name, "project_id": k.ProjectID,
@@ -326,14 +421,19 @@ func (c *Console) adminRevokeKey(w http.ResponseWriter, r *http.Request) {
 	if !c.mayManageKey(w, r, name) {
 		return
 	}
-	ok, err := c.Config.RevokeKey(r.Context(), name)
+	var ok bool
+	err := c.atomically(r, func(ctx context.Context) (err error) {
+		if ok, err = c.Config.RevokeKey(ctx, name); err != nil || !ok {
+			return err
+		}
+		return c.record(ctx, r, "key.revoke", name, "")
+	})
 	switch {
 	case err != nil:
-		apiError(w, 500, err.Error())
+		failed(w, err, 500)
 	case !ok:
 		apiError(w, 404, fmt.Sprintf("no active key named %q", name))
 	default:
-		c.record(r, "key.revoke", name, "")
 		w.WriteHeader(204)
 	}
 }
@@ -365,14 +465,19 @@ func (c *Console) adminMoveKey(w http.ResponseWriter, r *http.Request) {
 		}
 		pid = id
 	}
-	ok, err := c.Config.SetKeyProject(r.Context(), name, pid)
+	var ok bool
+	err := c.atomically(r, func(ctx context.Context) (err error) {
+		if ok, err = c.Config.SetKeyProject(ctx, name, pid); err != nil || !ok {
+			return err
+		}
+		return c.record(ctx, r, "key.move", name, "project "+orNone(in.Project))
+	})
 	switch {
 	case err != nil:
-		apiError(w, 500, err.Error())
+		failed(w, err, 500)
 	case !ok:
 		apiError(w, 404, fmt.Sprintf("no key named %q", name))
 	default:
-		c.record(r, "key.move", name, "project "+orNone(in.Project))
 		w.WriteHeader(204)
 	}
 }
@@ -394,11 +499,16 @@ func (c *Console) adminAddProvider(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, err.Error())
 		return
 	}
-	if err := AddCredential(r.Context(), c.Config, c.MasterKey, c.OrgID, in.Name, in.Provider, in.BaseURL, in.Region, in.Key); err != nil {
-		apiError(w, 400, err.Error())
+	err := c.atomically(r, func(ctx context.Context) error {
+		if err := AddCredential(ctx, c.Config, c.MasterKey, c.OrgID, in.Name, in.Provider, in.BaseURL, in.Region, in.Key); err != nil {
+			return err
+		}
+		return c.record(ctx, r, "provider.add", in.Name, strings.TrimSpace(in.Provider+" "+strings.ToLower(strings.TrimSpace(in.Region))))
+	})
+	if err != nil {
+		failed(w, err, 400)
 		return
 	}
-	c.record(r, "provider.add", in.Name, strings.TrimSpace(in.Provider+" "+strings.ToLower(strings.TrimSpace(in.Region))))
 	w.WriteHeader(201)
 	writeJSON(w, map[string]any{"name": in.Name, "provider": in.Provider, "base_url": in.BaseURL})
 }
@@ -424,14 +534,19 @@ func (c *Console) adminProviderRegion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	ok, err := c.Config.SetCredentialRegion(r.Context(), name, region)
+	var ok bool
+	err = c.atomically(r, func(ctx context.Context) (err error) {
+		if ok, err = c.Config.SetCredentialRegion(ctx, name, region); err != nil || !ok {
+			return err
+		}
+		return c.record(ctx, r, "provider.region", name, region)
+	})
 	switch {
 	case err != nil:
-		apiError(w, 500, err.Error())
+		failed(w, err, 500)
 	case !ok:
 		apiError(w, 404, fmt.Sprintf("no stored provider key named %q; a connection from an environment variable takes its region from %s", name, RegionVariable(name)))
 	default:
-		c.record(r, "provider.region", name, region)
 		writeJSON(w, map[string]any{"name": name, "region": region})
 	}
 }
@@ -441,14 +556,19 @@ func (c *Console) adminDeleteProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	ok, err := c.Config.DeleteCredential(r.Context(), name)
+	var ok bool
+	err := c.atomically(r, func(ctx context.Context) (err error) {
+		if ok, err = c.Config.DeleteCredential(ctx, name); err != nil || !ok {
+			return err
+		}
+		return c.record(ctx, r, "provider.delete", name, "")
+	})
 	switch {
 	case err != nil:
-		apiError(w, 500, err.Error())
+		failed(w, err, 500)
 	case !ok:
 		apiError(w, 404, fmt.Sprintf("no stored provider key named %q (keys from environment variables are managed there)", name))
 	default:
-		c.record(r, "provider.delete", name, "")
 		w.WriteHeader(204)
 	}
 }
@@ -557,12 +677,19 @@ func (c *Console) adminPutPolicy(w http.ResponseWriter, r *http.Request) {
 		}
 		warnings = p.Warnings
 	}
-	if err := docs.Put(id, data, PrincipalOf(r).Actor); err != nil {
-		apiError(w, 500, err.Error())
+	// The record first, the document last: a policy file is not in the
+	// transaction, so it is written only once its record is.
+	err = c.atomically(r, func(ctx context.Context) error {
+		if err := c.record(ctx, r, "policy.write", id, fmt.Sprintf("%d bytes", len(data))); err != nil {
+			return err
+		}
+		return docs.Put(ctx, id, data, PrincipalOf(r).Actor)
+	})
+	if err != nil {
+		failed(w, err, 500)
 		return
 	}
 	c.Policies.Reload()
-	c.record(r, "policy.write", id, fmt.Sprintf("%d bytes", len(data)))
 	if warnings == nil {
 		warnings = []string{}
 	}
@@ -601,17 +728,21 @@ func (c *Console) adminDeletePolicy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	err := c.Policies.Docs().Delete(id, PrincipalOf(r).Actor)
+	err := c.atomically(r, func(ctx context.Context) error {
+		if err := c.record(ctx, r, "policy.delete", id, "the previous version is kept"); err != nil {
+			return err
+		}
+		return c.Policies.Docs().Delete(ctx, id, PrincipalOf(r).Actor)
+	})
 	if policy.IsNotExist(err) {
 		apiError(w, 404, "no such policy")
 		return
 	}
 	if err != nil {
-		apiError(w, 500, err.Error())
+		failed(w, err, 500)
 		return
 	}
 	c.Policies.Reload()
-	c.record(r, "policy.delete", id, "the previous version is kept")
 	w.WriteHeader(204)
 }
 

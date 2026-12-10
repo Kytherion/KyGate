@@ -1063,16 +1063,21 @@ func keyCmd(args []string) error {
 			}
 			pid = p.ID
 		}
-		secret, k, err := identity.CreateKey(ctx, db, pos[0], org)
-		if err != nil {
-			return err
-		}
-		if pid != "" {
-			if _, err := db.SetKeyProject(ctx, k.ID, pid); err != nil {
+		var secret string
+		var k store.VirtualKey
+		if err := db.Atomically(ctx, func(ctx context.Context) (err error) {
+			if secret, k, err = identity.CreateKey(ctx, db, pos[0], org); err != nil {
 				return err
 			}
+			if pid != "" {
+				if _, err := db.SetKeyProject(ctx, k.ID, pid); err != nil {
+					return err
+				}
+			}
+			return recordCLI(ctx, db, "key.create", k.Name, "project "+orNone(*project))
+		}); err != nil {
+			return err
 		}
-		recordCLI(ctx, db, "key.create", k.Name, "project "+orNone(*project))
 		fmt.Printf("Created virtual key %q (%s). It is shown once:\n\n  %s\n\n", k.Name, k.ID, secret)
 		fmt.Println("A running KyGate accepts it within a few seconds.")
 	case "list":
@@ -1106,14 +1111,18 @@ func keyCmd(args []string) error {
 		if len(pos) != 1 {
 			return errors.New("usage: kygate key revoke NAME|ID")
 		}
-		ok, err := db.RevokeKey(ctx, pos[0])
-		if err != nil {
+		if err := db.Atomically(ctx, func(ctx context.Context) error {
+			ok, err := db.RevokeKey(ctx, pos[0])
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("no active key named or with ID %q", pos[0])
+			}
+			return recordCLI(ctx, db, "key.revoke", pos[0], "")
+		}); err != nil {
 			return err
 		}
-		if !ok {
-			return fmt.Errorf("no active key named or with ID %q", pos[0])
-		}
-		recordCLI(ctx, db, "key.revoke", pos[0], "")
 		fmt.Println("Revoked. A running KyGate stops accepting it within a few seconds.")
 	case "move":
 		if len(pos) != 1 {
@@ -1127,14 +1136,18 @@ func keyCmd(args []string) error {
 			}
 			pid = p.ID
 		}
-		ok, err := db.SetKeyProject(ctx, pos[0], pid)
-		if err != nil {
+		if err := db.Atomically(ctx, func(ctx context.Context) error {
+			ok, err := db.SetKeyProject(ctx, pos[0], pid)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("no key named or with ID %q", pos[0])
+			}
+			return recordCLI(ctx, db, "key.move", pos[0], "project "+orNone(*project))
+		}); err != nil {
 			return err
 		}
-		if !ok {
-			return fmt.Errorf("no key named or with ID %q", pos[0])
-		}
-		recordCLI(ctx, db, "key.move", pos[0], "project "+orNone(*project))
 		fmt.Printf("Moved %q to project %s. A running KyGate applies it within a few seconds.\n", pos[0], orNone(*project))
 	case "user-secret", "require-user", "user-token":
 		if len(pos) != 1 {
@@ -1190,10 +1203,14 @@ func providerCmd(args []string) error {
 				return err
 			}
 		}
-		if err := control.AddCredential(ctx, db, master, org, *name, *kind, *baseURL, *region, secret); err != nil {
+		if err := db.Atomically(ctx, func(ctx context.Context) error {
+			if err := control.AddCredential(ctx, db, master, org, *name, *kind, *baseURL, *region, secret); err != nil {
+				return err
+			}
+			return recordCLI(ctx, db, "provider.add", *name, strings.TrimSpace(*kind+" "+strings.ToLower(*region)))
+		}); err != nil {
 			return err
 		}
-		recordCLI(ctx, db, "provider.add", *name, strings.TrimSpace(*kind+" "+strings.ToLower(*region)))
 		fmt.Printf("Stored %q, encrypted with the master key. A running KyGate uses it within a few seconds.\n", *name)
 	case "list":
 		creds, err := db.ListCredentials(ctx)
@@ -1241,14 +1258,18 @@ func providerCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		ok, err := db.SetCredentialRegion(ctx, pos[0], r)
-		if err != nil {
+		if err := db.Atomically(ctx, func(ctx context.Context) error {
+			ok, err := db.SetCredentialRegion(ctx, pos[0], r)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("no stored provider key named %q; a connection from an environment variable takes its region from %s", pos[0], control.RegionVariable(pos[0]))
+			}
+			return recordCLI(ctx, db, "provider.region", pos[0], r)
+		}); err != nil {
 			return err
 		}
-		if !ok {
-			return fmt.Errorf("no stored provider key named %q; a connection from an environment variable takes its region from %s", pos[0], control.RegionVariable(pos[0]))
-		}
-		recordCLI(ctx, db, "provider.region", pos[0], r)
 		fmt.Printf("%s: region %s. A running KyGate uses it within a few seconds.\n", pos[0], orNone(r))
 	default:
 		return fmt.Errorf("unknown provider command %q", args[0])

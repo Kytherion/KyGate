@@ -125,12 +125,21 @@ func purgeEvents(c common, e control.EventPurge, yes bool) error {
 	if !yes && !askYes("Delete them? This cannot be undone.") {
 		return errors.New("nothing was deleted")
 	}
-	del, err := db.PurgeEvents(ctx, f)
-	if err != nil {
+	// The deletion and its record are one transaction (GV-3).
+	var del int64
+	data, _ := json.Marshal(f)
+	if err := db.Atomically(ctx, func(ctx context.Context) (err error) {
+		if del, err = db.PurgeEvents(ctx, f); err != nil {
+			return err
+		}
+		a := store.AdminAction{Time: time.Now(), Actor: "command line", Action: "purge.events", Target: e.Describe(), Detail: fmt.Sprintf("%d deleted", del), Data: string(data)}
+		if err := db.RecordAdmin(ctx, a); err != nil {
+			return fmt.Errorf("nothing was deleted: the purge could not be recorded in the audit trail: %w", err)
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
-	data, _ := json.Marshal(f)
-	db.RecordAdmin(ctx, store.AdminAction{Time: time.Now(), Actor: "command line", Action: "purge.events", Target: e.Describe(), Detail: fmt.Sprintf("%d deleted", del), Data: string(data)})
 	fmt.Printf("Deleted %d.\n", del)
 	return nil
 }
@@ -161,6 +170,18 @@ func purgeCache(c common, key, tag string, all bool, cacheURL string, yes bool) 
 	fmt.Printf("Purge the cache: %s, exact and semantic, in every KyGate process.\n", target)
 	if !yes && !askYes("Delete them? This cannot be undone.") {
 		return errors.New("nothing was deleted")
+	}
+	// The purge is recorded first, for the running processes and in the
+	// audit trail, in one transaction; only then is anything deleted (GV-3).
+	// Running processes apply it to their memory, and once more to the
+	// stores after the writes they had queued.
+	if err := db.Atomically(ctx, func(ctx context.Context) error {
+		if _, err := db.RecordCachePurge(ctx, label, time.Now()); err != nil {
+			return err
+		}
+		return recordCLI(ctx, db, "purge.cache", target, "every process deletes the matching entries")
+	}); err != nil {
+		return err
 	}
 
 	// The stores: cache.db (Solo) or Valkey, and the semantic entries.
@@ -195,12 +216,6 @@ func purgeCache(c common, key, tag string, all bool, cacheURL string, yes bool) 
 			return err
 		}
 	}
-	// Running processes apply it to their memory, and once more to the
-	// stores after the writes they had queued.
-	if _, err := db.RecordCachePurge(ctx, label, time.Now()); err != nil {
-		return err
-	}
-	recordCLI(ctx, db, "purge.cache", target, fmt.Sprintf("%d exact, %d semantic entries deleted", res.Exact, res.Semantic))
 	fmt.Printf("Deleted %d exact and %d semantic entries. Running KyGate processes apply the purge within a few seconds.\n", res.Exact, res.Semantic)
 	return nil
 }

@@ -403,7 +403,7 @@ kygate key move old-key --project ledger           # --project "" takes a key ou
 kygate team list | project list | key list
 ```
 
-A running KyGate applies a change within a few seconds. A team with projects, or a project with active keys, cannot be deleted.
+A running KyGate applies a change within a few seconds. A team with projects, or a project with active keys, cannot be deleted. Every change, from the command line, the admin API, the console, or SCIM, is written in one database transaction with its record in the administration trail: when the record cannot be written (a full disk, a lost database connection), the change is refused (500 from the API) and nothing of it is kept. A policy file, which is not in the database, is written last, once its record is.
 
 **Policies per level.** The organization's policy stays `policy.yaml`. Next to it, a `policies/` folder may hold a file per team, project, or key, containing only what that level changes:
 
@@ -440,7 +440,7 @@ budgets:
 | `POST /api/v1/admin/purge/events`, `POST /api/v1/admin/purge/cache` | Purges ([Data handling](#purges)); admin and security |
 | `GET /api/v1/admin/audit`, `POST /api/v1/admin/audit/verify` | Enterprise. The audit ledger's head, what waits to be sealed, each SIEM destination's state; a full verification, recorded in the trail ([Audit integrity](#audit-integrity-and-siem-export)); admin and security |
 | `GET /api/v1/admin/policies`, `GET`/`PUT`/`DELETE /api/v1/admin/policies/{id}` | Policy files: `org`, `team-NAME`, `project-NAME`, `key-NAME`. A file that would not load is refused (422); the previous version is kept as `.bak`; a deleted file is kept as `.bak` |
-| `GET /api/v1/admin/log` | The audit trail of administration: who (a person, the admin token, or the command line), what, when, including sign-ins and refused sign-ins. Never a secret. Admin and security |
+| `GET /api/v1/admin/log` | The audit trail of administration: who (a person, the admin token, or the command line), what, when, including sign-ins and refused sign-ins. Never a secret. A change or a sign-in is kept only with its record. Admin and security |
 | `GET /api/v1/admin/users`, `PUT /api/v1/admin/users/{email}` `{"role","team"}`, `DELETE /api/v1/admin/users/{email}` | Enterprise. People who sign in (admin) |
 
 **Reports:** the Usage page adds "By team" and "By project" when the hierarchy is used, and the budgets card lists teams and projects with their own budgets.
@@ -561,7 +561,7 @@ What KyGate keeps, for how long, where requests may go, and how to delete data b
 
 ### Retention
 
-The organization's policy sets a period for each kind of data, under `audit:`. The control process (or the only process, in Solo) applies them once an hour and records what it deleted in the administration trail.
+The organization's policy sets a period for each kind of data, under `audit:`. The control process (or the only process, in Solo) applies them once an hour and records what it deleted in the administration trail, in the same transaction: when a deletion or the record fails, nothing is deleted, and the next run tries again.
 
 | Setting | Starter policy | Without the setting | What it deletes |
 |---|---|---|---|
@@ -599,7 +599,7 @@ data:
 | Every cache entry | `kygate purge cache --all [--yes]` | `{"all": true}` |
 
 - **Every purge says what it will delete and asks first.** The command line counts the events and asks (`--yes` skips the question); the API counts with `"dry_run": true`; the console counts, then asks. A purge that names nothing is refused.
-- **Each purge is recorded** in the administration trail, with what it selected and how much it deleted, never a value.
+- **Each purge is recorded** in the administration trail, with what it selected, never a value. An event purge and its record are one transaction, with the number deleted. A cache purge is recorded first, for every process and in the trail; only then are entries deleted. Either way, nothing is deleted without its record.
 - **Events:** dates are `YYYY-MM-DD` (UTC) or RFC 3339; `from` is included, `to` is not. Deleted events leave the reports. Budget counters keep their current values, but a restart rebuilds them from the events, so a purge of this month's events lowers the spend they count.
 - **Cache tags:** an application names tags with the request header `X-KyGate-Cache-Tags: docs-v3, faq` (up to 8 tags of 1 to 64 letters, digits, and `. _ : / -`). The answer it stores carries them; a later request that hits that answer does not add its own. A request with an invalid tag is served but not cached, so that no answer is stored without the tags its application expects to purge by. Every stored answer is also labelled with the key that stored it.
 - **The cache store never holds a tag or a key ID in clear:** labels are keyed hashes under the organization's key.

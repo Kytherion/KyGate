@@ -7,6 +7,7 @@ package policy
 // go through Docs, and never care which.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -28,10 +29,12 @@ type Docs interface {
 	Where(id string) string
 	// Get returns fs.ErrNotExist when there is no such document.
 	Get(id string) ([]byte, error)
-	// Put writes a document and keeps the previous version.
-	Put(id string, data []byte, actor string) error
+	// Put writes a document and keeps the previous version. A document in a
+	// database is written in the transaction ctx carries, if any
+	// (store.Atomic), so that it is kept with its record in the audit trail.
+	Put(ctx context.Context, id string, data []byte, actor string) error
 	// Delete keeps the document as its previous version; fs.ErrNotExist when absent.
-	Delete(id, actor string) error
+	Delete(ctx context.Context, id, actor string) error
 	// Levels returns the per-level documents, and warnings about documents
 	// that are not used.
 	Levels() ([]LevelFile, []string, error)
@@ -78,7 +81,7 @@ func (f FileDocs) Get(id string) ([]byte, error) {
 	return os.ReadFile(f.file(id))
 }
 
-func (f FileDocs) Put(id string, data []byte, _ string) error {
+func (f FileDocs) Put(_ context.Context, id string, data []byte, _ string) error {
 	if err := ValidDocID(id); err != nil {
 		return err
 	}
@@ -103,7 +106,7 @@ func (f FileDocs) Put(id string, data []byte, _ string) error {
 	return os.Rename(tmp, path)
 }
 
-func (f FileDocs) Delete(id, _ string) error {
+func (f FileDocs) Delete(_ context.Context, id, _ string) error {
 	if err := ValidDocID(id); err != nil {
 		return err
 	}

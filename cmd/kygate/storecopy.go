@@ -188,7 +188,9 @@ func copyStore(ctx context.Context, src, dst store.Database) (copied, error) {
 		}
 		n.admin++
 	}
-	dst.RecordAdmin(ctx, store.AdminAction{Time: time.Now(), Actor: "command line", Action: "store.copy", Target: "postgres",
-		Detail: fmt.Sprintf("%d keys, %d events copied from SQLite", n.keys, n.events)})
+	if err := dst.RecordAdmin(ctx, store.AdminAction{Time: time.Now(), Actor: "command line", Action: "store.copy", Target: "postgres",
+		Detail: fmt.Sprintf("%d keys, %d events copied from SQLite", n.keys, n.events)}); err != nil {
+		return n, fmt.Errorf("the copy could not be recorded in the audit trail: %w", err)
+	}
 	return n, nil
 }

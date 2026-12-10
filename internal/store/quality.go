@@ -60,14 +60,14 @@ func (s SQLQuality) q(query string) string {
 }
 
 func (s SQLQuality) PutFeedback(ctx context.Context, f Feedback) error {
-	_, err := s.DB.ExecContext(ctx, s.q(`INSERT INTO feedback(request_id, key_id, ts, rating, reason) VALUES (?, ?, ?, ?, ?)
+	_, err := Conn(ctx, s.DB).ExecContext(ctx, s.q(`INSERT INTO feedback(request_id, key_id, ts, rating, reason) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(request_id, key_id) DO UPDATE SET ts = excluded.ts, rating = excluded.rating, reason = excluded.reason`),
 		f.RequestID, f.KeyID, f.Time.UnixMilli(), f.Rating, f.Reason)
 	return err
 }
 
 func (s SQLQuality) Quality(ctx context.Context, r Range) ([]QualityRow, error) {
-	rows, err := s.DB.QueryContext(ctx, s.q(`SELECT
+	rows, err := Conn(ctx, s.DB).QueryContext(ctx, s.q(`SELECT
 		CASE WHEN e.cache = 'hit' THEN 'exact' WHEN e.semantic = 'hit' THEN 'semantic' ELSE 'model' END,
 		COALESCE(NULLIF(e.model_served, ''), e.model_requested, ''),
 		CASE WHEN COALESCE(e.route_model, '') <> '' THEN 1 ELSE 0 END,
@@ -93,7 +93,7 @@ func (s SQLQuality) Quality(ctx context.Context, r Range) ([]QualityRow, error) 
 }
 
 func (s SQLQuality) DeleteFeedbackBefore(ctx context.Context, t time.Time) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, s.q(`DELETE FROM feedback WHERE ts < ?`), t.UnixMilli())
+	res, err := Conn(ctx, s.DB).ExecContext(ctx, s.q(`DELETE FROM feedback WHERE ts < ?`), t.UnixMilli())
 	if err != nil {
 		return 0, err
 	}

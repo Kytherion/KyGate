@@ -33,8 +33,14 @@ func checkName(kind, name string) error {
 	return nil
 }
 
-func recordCLI(ctx context.Context, db store.ConfigStore, action, target, detail string) {
-	db.RecordAdmin(ctx, store.AdminAction{Time: time.Now(), Actor: "command line", Action: action, Target: target, Detail: detail})
+// recordCLI records a change made from the command line, in the transaction
+// ctx carries (db.Atomically): its error undoes the change, so that no change
+// is left without its record (GV-3).
+func recordCLI(ctx context.Context, db store.ConfigStore, action, target, detail string) error {
+	if err := db.RecordAdmin(ctx, store.AdminAction{Time: time.Now(), Actor: "command line", Action: action, Target: target, Detail: detail}); err != nil {
+		return fmt.Errorf("nothing was changed: the change could not be recorded in the audit trail: %w", err)
+	}
+	return nil
 }
 
 func openOrg(c *common) (store.Database, string, error) {
@@ -98,10 +104,14 @@ func teamCmd(args []string) error {
 		if err := checkName("team", pos[0]); err != nil {
 			return err
 		}
-		if err := db.CreateTeam(ctx, store.Team{ID: identity.NewID("team_"), Name: pos[0], OrgID: org, CreatedAt: time.Now()}); err != nil {
+		if err := db.Atomically(ctx, func(ctx context.Context) error {
+			if err := db.CreateTeam(ctx, store.Team{ID: identity.NewID("team_"), Name: pos[0], OrgID: org, CreatedAt: time.Now()}); err != nil {
+				return err
+			}
+			return recordCLI(ctx, db, "team.create", pos[0], "")
+		}); err != nil {
 			return err
 		}
-		recordCLI(ctx, db, "team.create", pos[0], "")
 		fmt.Printf("Created team %q. Its policy, if any, goes in %s.\n", pos[0], filepath.Join(c.dataDir, policy.LevelsDir, "team-"+pos[0]+".yaml"))
 	case "list":
 		ts, err := db.ListTeams(ctx)
@@ -125,14 +135,18 @@ func teamCmd(args []string) error {
 		if len(pos) != 1 {
 			return errors.New("usage: kygate team delete NAME")
 		}
-		ok, err := db.DeleteTeam(ctx, pos[0])
-		if err != nil {
+		if err := db.Atomically(ctx, func(ctx context.Context) error {
+			ok, err := db.DeleteTeam(ctx, pos[0])
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("no team named %q", pos[0])
+			}
+			return recordCLI(ctx, db, "team.delete", pos[0], "")
+		}); err != nil {
 			return err
 		}
-		if !ok {
-			return fmt.Errorf("no team named %q", pos[0])
-		}
-		recordCLI(ctx, db, "team.delete", pos[0], "")
 		fmt.Println("Deleted.")
 	default:
 		return fmt.Errorf("unknown team command %q", args[0])
@@ -171,10 +185,14 @@ func projectCmd(args []string) error {
 			}
 			p.TeamID = t.ID
 		}
-		if err := db.CreateProject(ctx, p); err != nil {
+		if err := db.Atomically(ctx, func(ctx context.Context) error {
+			if err := db.CreateProject(ctx, p); err != nil {
+				return err
+			}
+			return recordCLI(ctx, db, "project.create", pos[0], "team "+orNone(*team))
+		}); err != nil {
 			return err
 		}
-		recordCLI(ctx, db, "project.create", pos[0], "team "+orNone(*team))
 		fmt.Printf("Created project %q. Put keys in it with 'kygate key create NAME --project %s' or 'kygate key move NAME --project %s'.\n", pos[0], pos[0], pos[0])
 	case "list":
 		ps, err := db.ListProjects(ctx)
@@ -203,14 +221,18 @@ func projectCmd(args []string) error {
 		if len(pos) != 1 {
 			return errors.New("usage: kygate project delete NAME")
 		}
-		ok, err := db.DeleteProject(ctx, pos[0])
-		if err != nil {
+		if err := db.Atomically(ctx, func(ctx context.Context) error {
+			ok, err := db.DeleteProject(ctx, pos[0])
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("no project named %q", pos[0])
+			}
+			return recordCLI(ctx, db, "project.delete", pos[0], "")
+		}); err != nil {
 			return err
 		}
-		if !ok {
-			return fmt.Errorf("no project named %q", pos[0])
-		}
-		recordCLI(ctx, db, "project.delete", pos[0], "")
 		fmt.Println("Deleted.")
 	default:
 		return fmt.Errorf("unknown project command %q", args[0])
