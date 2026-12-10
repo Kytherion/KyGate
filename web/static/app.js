@@ -927,7 +927,7 @@ async function admin() {
         say(st, true, "Saved " + r.path + (r.warnings.length ? ". Notes: " + r.warnings.join("; ") : ". KyGate uses it within seconds."));
       } catch (err) { if (err.message !== "unauthorized") say(st, false, err.message); }
     });
-    const limits = { security: "mode, data, threats, output", finance: "budgets, rate_limits", team_lead: "the files of your team and its projects, except budgets and rate limits" }[role];
+    const limits = { security: "mode, data, threats, output", finance: "budgets, rate_limits", team_lead: "cache and routing, in the files of your team and its projects" }[role];
     out.push(card("Policy files",
       h("p", { class: "muted" }, "Each file is validated before it is saved; the previous version is kept as .bak." + (limits ? " Your role may change: " + limits + "." : "")),
       h("div", { class: "admin-form" }, ...pols.rows.map((p) => { const b = h("button", { class: "small ghost", type: "button" }, p.id); b.addEventListener("click", () => load(p.id)); return b; })),

@@ -84,7 +84,10 @@ func PrincipalOf(r *http.Request) Principal {
 var policySections = map[string][]string{
 	RoleSecurity: {"kind", "scope", "mode", "data", "threats", "output"},
 	RoleFinance:  {"kind", "scope", "budgets", "rate_limits"},
-	RoleTeamLead: {"kind", "scope", "mode", "data", "threats", "output", "cache", "routing"},
+	// A team lead tunes their team's cache and routing. The security sections
+	// stay with security and admin, so that a rule a security officer set on a
+	// team holds; budgets stay with finance.
+	RoleTeamLead: {"kind", "scope", "cache", "routing"},
 }
 
 // ReadsAll reports whether the caller sees the whole organization.

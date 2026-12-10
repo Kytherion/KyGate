@@ -575,13 +575,31 @@ func (c *Console) adminDeletePolicy(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "the organization's policy cannot be deleted; write a new version instead")
 		return
 	}
-	if who := PrincipalOf(r); who.Role != RoleAdmin && !(who.Role == RoleTeamLead && c.teamOwnsPolicy(r, who, id)) {
+	who := PrincipalOf(r)
+	if who.Role != RoleAdmin && !(who.Role == RoleTeamLead && c.teamOwnsPolicy(r, who, id)) {
 		apiError(w, 403, "your role ("+who.Role+") cannot delete this policy file")
 		return
 	}
 	if _, err := c.policyDoc(id); err != nil {
 		apiError(w, 400, err.Error())
 		return
+	}
+	if who.Role == RoleTeamLead {
+		// Deleting the file would remove every section in it, including
+		// those other roles set.
+		old, err := c.Policies.Docs().Get(id)
+		if err != nil && !policy.IsNotExist(err) {
+			apiError(w, 500, err.Error())
+			return
+		}
+		if held, err := changedSections(old, []byte("{}"), policySections[RoleTeamLead]); err != nil {
+			apiError(w, 422, err.Error())
+			return
+		} else if len(held) > 0 {
+			apiError(w, 403, fmt.Sprintf("this file holds %s, which your role (%s) may not change; ask an administrator, or write the file without your own sections",
+				strings.Join(held, ", "), who.Role))
+			return
+		}
 	}
 	err := c.Policies.Docs().Delete(id, PrincipalOf(r).Actor)
 	if policy.IsNotExist(err) {
