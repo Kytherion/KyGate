@@ -37,7 +37,7 @@ kyload run -url http://127.0.0.1:4000 -key kg-... -c 64 -n 3000      # terminal 
 kyload run -url http://127.0.0.1:9100 -key x -c 64 -n 3000           # the same load straight to the stand-in: the baseline
 ```
 
-KyGate's cost is the difference between the two runs. Use a data directory of its own: the load fills the console and the cache. `kyload run` takes `-api anthropic`, `-stream`, `-repeat`, `-sensitive` (shares from 0 to 1), `-d 60s` instead of `-n`, `-ramp`, and `-json`. It exits with status 1 when any request failed. For the Team profile or Helm, start the gateways with the same `*_BASE_URL` variables and point `-url` at the load balancer.
+KyGate's cost is the difference between the two runs. Use a data directory of its own: the load fills the console and the cache. `kyload run` takes `-api anthropic`, `-stream`, `-repeat`, `-sensitive` (shares from 0 to 1), `-d 60s` instead of `-n`, `-ramp`, and `-json`. It exits with status 1 when any request failed. A connect the server refuses is tried again for about two seconds before it counts as a failure: it never reached the server, and Windows' short accept queue refuses some when many streams open at once. For the Team profile or Helm, start the gateways with the same `*_BASE_URL` variables and point `-url` at the load balancer.
 
 ## Measured
 

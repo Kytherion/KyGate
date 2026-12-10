@@ -89,6 +89,21 @@ jobs:
         # tests check every answer but only log their latency and memory gates.
         run: CGO_ENABLED=1 go test -race -short -count=1 -timeout 20m ./...
 
+  windows:
+    # The background service (a scheduled task and its supervisor), file
+    # paths, and the accept queue differ on Windows, a supported way to run
+    # KyGate. The PostgreSQL tests run in the test job only.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Unit, end-to-end, and eval tests
+        run: go test -count=1 ./...
+
   helm:
     runs-on: ubuntu-latest
     steps:
