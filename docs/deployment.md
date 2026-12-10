@@ -286,7 +286,7 @@ threats:
 |---|---|
 | In two terminals | `guard/.venv/Scripts/kygate-guard --listen 127.0.0.1:4002 --recognizers names.json`, then `kygate serve --guard 127.0.0.1:4002` |
 | In the background | `kygate service install --guard-exe guard/.venv/Scripts/kygate-guard.exe --guard-args "--recognizers C:\\path\\names.json"`. The service runs and supervises both; `kygate service status` shows a Guard line. The Guard listens on `127.0.0.1:4002` unless `--guard-listen` says otherwise |
-| In a container | `KYGATE_GUARD=guard:4002 docker compose --profile guard up -d` in `deploy/compose/solo`. For ML detection, build with `KYGATE_GUARD_EXTRAS=ml docker compose --profile guard build guard`, then pull the default pack once into the `kygate-models` volume: `docker compose --profile guard run --rm guard models pull` (add `personal-data` for that add-on) |
+| In a container | `KYGATE_GUARD=guard:4002 docker compose --profile guard up -d` in `deploy/compose/solo`, over mutual TLS with certificates the file makes. For ML detection, build with `KYGATE_GUARD_EXTRAS=ml docker compose --profile guard build guard`, then pull the default pack once into the `kygate-models` volume: `docker compose --profile guard run --rm guard models pull` (add `personal-data` for that add-on) |
 
 **What KyGate does with it:**
 
@@ -305,7 +305,11 @@ threats:
 - **The console's Protection page:** the Guard's state, the types it finds, its calls, failures, average latency, and last error, the findings memo, and what happens while it does not answer. With a threat rule: the injection attempts, and the rule itself. Overview and Setup show a warning when the policy needs a Guard that is not ready.
 - **The Requests page:** a request refused because the Guard was unavailable shows the outcome `refused` and the reason.
 
-**Security:** by default the gateway and the Guard talk over plain gRPC. Keep the Guard on the same machine, on the loopback address (the default), or in the same Compose network. For a Guard on another machine, use TLS or mutual TLS: the Guard's `--tls-*` options, and `KYGATE_GUARD_TLS_*` on the gateway ([Reference](#reference)).
+**Security:** the gateway sends the Guard the text it inspects, before masking. On the same machine (the loopback address, the default, or a Unix socket) they talk over plain gRPC. A Guard anywhere else needs TLS, and KyGate refuses to start without it:
+
+- **Mutual TLS** is the Guard's `--tls-cert`, `--tls-key`, and `--tls-client-ca`, and `KYGATE_GUARD_TLS_CA`, `KYGATE_GUARD_TLS_CERT`, and `KYGATE_GUARD_TLS_KEY` on the gateway ([Reference](#reference)). `kygate guard certs --out DIR --host NAMES` makes the five files, valid ten years by default, and prints both sides' settings; the CA's own key is not kept, so new names or a renewal mean new files (`--force`) and a restart of both sides.
+- **The Compose files** do this by themselves: with `--profile guard`, a one-time `guard-tls` service makes the certificates into the `guard-tls` volume, and KyGate and the Guard use them. To make new ones, remove that volume. **The Helm chart** makes its own (`guard.tls`).
+- **Plain gRPC across a network** only on a network you trust: `kygate serve --guard-plaintext` (`KYGATE_GUARD_PLAINTEXT=1`). The Helm chart sets it when `guard.tls.enabled` is `false`.
 
 ## Output inspection
 
@@ -728,6 +732,7 @@ OTEL_SERVICE_NAME=kygate                                # the default
 | `--guard`, `KYGATE_GUARD` | none | Address of the Guard, such as `127.0.0.1:4002` ([The Guard](#the-guard)) |
 | `--guard-timeout`, `KYGATE_GUARD_TIMEOUT` | `5s` | Deadline of one call to the Guard; a slower answer counts as the Guard being unavailable |
 | `KYGATE_GUARD_TLS_CA`, `KYGATE_GUARD_TLS_CERT`, `KYGATE_GUARD_TLS_KEY`, `KYGATE_GUARD_TLS_SERVER_NAME` | plain gRPC | TLS to the Guard with this CA, and mutual TLS with this client certificate and key. Calls are spread over every address the Guard's name resolves to |
+| `--guard-plaintext`, `KYGATE_GUARD_PLAINTEXT=1` | off | Allows plain gRPC to a Guard that is not on this machine, on a network you trust. Without it, such a Guard needs `KYGATE_GUARD_TLS_CA`, or KyGate does not start ([The Guard](#the-guard)) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` and the other `OTEL_*` variables | Traces off | Sends OpenTelemetry traces to an OTLP/HTTP collector ([Traces and metrics](#traces-and-metrics)) |
 | `OPENAI_API_KEY[_<SUFFIX>]`, `OPENAI_BASE_URL` | | OpenAI keys; an OpenAI-compatible service through the base URL |
 | `ANTHROPIC_API_KEY[_<SUFFIX>]`, `ANTHROPIC_BASE_URL` | | Anthropic keys |
@@ -742,6 +747,7 @@ Solo runs every role in one process (`--role=all`). The Team profile runs the ga
 | `kygate service install [--data-dir D] [--listen A] [--console-listen A] [--policy F] [--name N]` | Runs KyGate in the background: started now and at every logon, restarted after a crash |
 | `kygate service install ... --guard-exe PATH [--guard-args ARGS] [--guard-listen A]` | The same, with the Guard run and supervised next to the gateway |
 | `kygate service status` | Says whether the background KyGate is running and ready, and where its console and logs are |
+| `kygate guard certs --out DIR [--host NAMES] [--days 3650] [--force]` | Makes the certificates for mutual TLS between the gateways and a Guard on another machine: `ca.crt`, `guard.crt` and `guard.key` (for the names in `--host`, `localhost,127.0.0.1` by default), and `gateway.crt` and `gateway.key`. Keeps the files already in DIR unless `--force` |
 | `kygate service start`, `stop`, `restart` | Starts, stops gracefully, or restarts the background KyGate |
 | `kygate service uninstall` | Stops the background KyGate and removes it from the system. The data is kept |
 | `kygate key create NAME [--project P]`, `key list`, `key revoke NAME\|ID`, `key move NAME --project P` | Virtual keys. A running KyGate picks up changes within 2 seconds |

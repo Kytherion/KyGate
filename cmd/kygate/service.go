@@ -474,7 +474,8 @@ func secretEnv() []string {
 }
 
 // nonSecretEnv returns the settings the service should keep: local model
-// server addresses, provider base URLs, the catalog path, and the
+// server addresses, provider base URLs, the catalog path, the Guard's address
+// and link settings (file paths, never a key's content), and the
 // OpenTelemetry settings. Never a key, never OTLP headers.
 func nonSecretEnv() map[string]string {
 	out := map[string]string{}
@@ -485,7 +486,7 @@ func nonSecretEnv() map[string]string {
 		}
 		switch {
 		case strings.HasPrefix(k, "KYGATE_LOCAL_") && !strings.HasSuffix(k, "_KEY"),
-			k == "OPENAI_BASE_URL", k == "ANTHROPIC_BASE_URL", k == "KYGATE_CATALOG", k == "KYGATE_GUARD",
+			k == "OPENAI_BASE_URL", k == "ANTHROPIC_BASE_URL", k == "KYGATE_CATALOG", k == "KYGATE_GUARD", strings.HasPrefix(k, "KYGATE_GUARD_"),
 			// OpenTelemetry settings, except headers, which can carry a token.
 			strings.HasPrefix(k, "OTEL_") && !strings.Contains(k, "HEADERS"):
 			out[k] = v

@@ -72,7 +72,7 @@ With ML detection (optional):
 |---|---|---|
 | `--listen ADDR` | `127.0.0.1:4002` | Address to listen on. Without TLS, keep it on the loopback or a private network |
 | `--tls-cert FILE`, `--tls-key FILE` | none | Serve TLS (also `KYGATE_GUARD_TLS_CERT`, `KYGATE_GUARD_TLS_KEY`) |
-| `--tls-client-ca FILE` | none | Require callers to present a certificate this CA signed: mutual TLS (also `KYGATE_GUARD_TLS_CLIENT_CA`). The gateway's side: `KYGATE_GUARD_TLS_CA`, `KYGATE_GUARD_TLS_CERT`, `KYGATE_GUARD_TLS_KEY` |
+| `--tls-client-ca FILE` | none | Require callers to present a certificate this CA signed: mutual TLS (also `KYGATE_GUARD_TLS_CLIENT_CA`). The gateway's side: `KYGATE_GUARD_TLS_CA`, `KYGATE_GUARD_TLS_CERT`, `KYGATE_GUARD_TLS_KEY`. `kygate guard certs` makes both sides' files. A gateway refuses plain gRPC to a Guard that is not on its machine |
 | `--recognizers FILE` | none | A JSON file of terms and patterns, the base level |
 | `--models DIR` | `KYGATE_GUARD_MODELS`, or `~/.kygate/models` | The model directory; every installed pack in it is loaded |
 | `--no-models` | off | Load no model pack, even if some are installed: recognizers only |

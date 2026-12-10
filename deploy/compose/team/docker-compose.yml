@@ -39,10 +39,16 @@ x-kygate: &kygate
     OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}        # for OpenAI-compatible services
     ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
     KYGATE_GUARD: ${KYGATE_GUARD:-}
+    # The Guard's link is mutual TLS, with the certificates guard-tls makes:
+    # KyGate refuses plain gRPC to a Guard that is not on its own machine.
+    KYGATE_GUARD_TLS_CA: ${KYGATE_GUARD_TLS_CA:-/tls/ca.crt}
+    KYGATE_GUARD_TLS_CERT: ${KYGATE_GUARD_TLS_CERT:-/tls/gateway.crt}
+    KYGATE_GUARD_TLS_KEY: ${KYGATE_GUARD_TLS_KEY:-/tls/gateway.key}
   depends_on:
     postgres: { condition: service_healthy }
     valkey-counters: { condition: service_started }
     valkey-cache: { condition: service_started }
+    guard-tls: { condition: service_completed_successfully, required: false }
 
 services:
   # The console, the admin API, first-start setup, retention, and the audit
@@ -55,22 +61,27 @@ services:
       - "127.0.0.1:${KYGATE_CONSOLE_PORT:-4001}:4001"
     volumes:
       - control-data:/data
+      - guard-tls:/tls:ro
 
   gateway1:
     <<: *kygate
     command: ["serve", "--role=gateway"]
     volumes:
       - gateway1-data:/data            # its own event spool; policies come from the database
+      - guard-tls:/tls:ro
     depends_on:
       control: { condition: service_started }
+      guard-tls: { condition: service_completed_successfully, required: false }
 
   gateway2:
     <<: *kygate
     command: ["serve", "--role=gateway"]
     volumes:
       - gateway2-data:/data
+      - guard-tls:/tls:ro
     depends_on:
       control: { condition: service_started }
+      guard-tls: { condition: service_completed_successfully, required: false }
 
   # One address for clients, spread over the two gateways.
   caddy:
@@ -120,14 +131,35 @@ services:
         EXTRAS: ${KYGATE_GUARD_EXTRAS:-}
     image: kygate-guard:0.1.2
     restart: unless-stopped
+    command: ["--tls-cert", "/tls/guard.crt", "--tls-key", "/tls/guard.key", "--tls-client-ca", "/tls/ca.crt"]
     volumes:
       - kygate-models:/models
+      - guard-tls:/tls:ro
+    depends_on:
+      guard-tls: { condition: service_completed_successfully }
   guard2:
     profiles: ["guard"]
     image: kygate-guard:0.1.2
     restart: unless-stopped
+    command: ["--tls-cert", "/tls/guard.crt", "--tls-key", "/tls/guard.key", "--tls-client-ca", "/tls/ca.crt"]
     volumes:
       - kygate-models:/models
+      - guard-tls:/tls:ro
+    depends_on:
+      guard-tls: { condition: service_completed_successfully }
+
+  # The certificates of the link between the gateways and the Guard
+  # (--profile guard): made at the first start into the guard-tls volume, then
+  # kept. Root only to hand each key to the user that reads it (the Guard runs
+  # as 10002, KyGate as 10001). New ones: remove the guard-tls volume.
+  guard-tls:
+    profiles: ["guard"]
+    image: kygate:0.1.2
+    user: "0"
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["kygate guard certs --out /tls --host guard1,guard2 && chown 10002 /tls/guard.key && chown 10001 /tls/gateway.key"]
+    volumes:
+      - guard-tls:/tls
 
 volumes:
   control-data:
@@ -136,3 +168,4 @@ volumes:
   postgres-data:
   counters-data:
   kygate-models:
+  guard-tls:

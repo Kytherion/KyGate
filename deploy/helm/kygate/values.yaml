@@ -118,6 +118,8 @@ guard:
   # CA and certificates on install, kept across upgrades. Or name a Secret
   # with ca.crt, tls.crt, tls.key (the Guard's, for the service's DNS names)
   # and client.crt, client.key (the gateways'), from cert-manager for example.
+  # enabled: false sends the text the Guard inspects, before masking, in the
+  # clear: only on a network you trust (the gateways get KYGATE_GUARD_PLAINTEXT).
   tls:
     enabled: true
     generate: true

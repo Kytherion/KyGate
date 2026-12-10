@@ -120,7 +120,8 @@ jobs:
             dev.enabled=true \
             "$prod" \
             "$prod,guard.enabled=true,gateway.ingress.enabled=true,gateway.ingress.host=api.example.com,control.ingress.enabled=true,control.ingress.host=console.example.com,kms.vaultAddr=https://vault.example.com:8200" \
-            "$prod,guard.enabled=true,guard.tls.generate=false,guard.tls.existingSecret=kygate-guard-tls,guard.autoscaling.enabled=false,gateway.autoscaling.enabled=false"
+            "$prod,guard.enabled=true,guard.tls.generate=false,guard.tls.existingSecret=kygate-guard-tls,guard.autoscaling.enabled=false,gateway.autoscaling.enabled=false" \
+            "$prod,guard.enabled=true,guard.tls.enabled=false"
           do
             echo "== $set"
             helm lint --strict deploy/helm/kygate --set "$set"

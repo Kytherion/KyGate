@@ -28,8 +28,16 @@ services:
       # The Guard (ML detection), when started with the "guard" profile:
       #   KYGATE_GUARD=guard:4002 docker compose --profile guard up -d
       KYGATE_GUARD: ${KYGATE_GUARD:-}
+      # The Guard's link is mutual TLS, with the certificates guard-tls makes:
+      # KyGate refuses plain gRPC to a Guard that is not on its own machine.
+      KYGATE_GUARD_TLS_CA: ${KYGATE_GUARD_TLS_CA:-/tls/ca.crt}
+      KYGATE_GUARD_TLS_CERT: ${KYGATE_GUARD_TLS_CERT:-/tls/gateway.crt}
+      KYGATE_GUARD_TLS_KEY: ${KYGATE_GUARD_TLS_KEY:-/tls/gateway.key}
     volumes:
       - kygate-data:/data
+      - guard-tls:/tls:ro
+    depends_on:
+      guard-tls: { condition: service_completed_successfully, required: false }
     stop_grace_period: 40s   # open streams get 30 seconds to finish
 
   # Optional: the Guard, needed only when the policy names an ML data type.
@@ -49,11 +57,29 @@ services:
         EXTRAS: ${KYGATE_GUARD_EXTRAS:-}
     image: kygate-guard:0.1.2
     restart: unless-stopped
-    # command: ["--recognizers", "/config/recognizers.json"]
+    # Mutual TLS with KyGate. For recognizers, add "--recognizers", "/config/recognizers.json".
+    command: ["--tls-cert", "/tls/guard.crt", "--tls-key", "/tls/guard.key", "--tls-client-ca", "/tls/ca.crt"]
     volumes:
       - kygate-models:/models
+      - guard-tls:/tls:ro
     #  - ./guard:/config:ro
+    depends_on:
+      guard-tls: { condition: service_completed_successfully }
+
+  # The certificates of the link between KyGate and the Guard
+  # (--profile guard): made at the first start into the guard-tls volume, then
+  # kept. Root only to hand each key to the user that reads it (the Guard runs
+  # as 10002, KyGate as 10001). New ones: remove the guard-tls volume.
+  guard-tls:
+    profiles: ["guard"]
+    image: kygate:0.1.2
+    user: "0"
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["kygate guard certs --out /tls --host guard && chown 10002 /tls/guard.key && chown 10001 /tls/gateway.key"]
+    volumes:
+      - guard-tls:/tls
 
 volumes:
   kygate-data:
   kygate-models:
+  guard-tls:
