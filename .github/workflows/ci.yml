@@ -31,7 +31,7 @@ jobs:
       - name: No Enterprise source in the public repository
         # KyGate Enterprise lives in a private repository; this one is Community only.
         run: |
-          if git ls-files | grep -E '_ee(_test)?\.go$|^LICENSE\.enterprise$|^docs/internal/|^CLAUDE\.md$'; then
+          if git ls-files | grep -E '_ee(_test)?\.go$|^LICENSE\.enterprise$|^docs/internal/|^CLAUDE\.md$|^\.github/workflows/enterprise\.yml$'; then
             echo "Enterprise or private files are committed: remove them from this repository."; exit 1
           fi
       - name: Vet
