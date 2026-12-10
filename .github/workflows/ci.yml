@@ -52,8 +52,10 @@ jobs:
         # Stripped, as releases are: one binary with every option, turned on by configuration.
         run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o kygate ./cmd/kygate
       - name: Known vulnerabilities in dependencies
-        # The dependencies are the cost watched, not the size.
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+        # The dependencies are the cost watched, not the size. It reads the
+        # standard library too: a new Go in go.mod's toolchain line can need a
+        # newer govulncheck (v1.1.4 fails on Go 1.27), as can staticcheck and gosec.
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Vet the other systems
         # 'kygate service' has one file per operating system.
         run: GOOS=windows go vet ./cmd/... && GOOS=darwin go vet ./cmd/...

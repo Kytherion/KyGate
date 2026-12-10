@@ -1062,7 +1062,7 @@ func (g *Gateway) serveHit(sc *serveCtx, e *cache.Entry, vm *mask.ValueMap, conv
 	w.WriteHeader(200)
 	sc.wrote = true
 	sc.ttfb()
-	w.Write(b)
+	w.Write(b) // #nosec G705 -- JSON with its Content-Type, for API clients: the cached answer, rehydrated with the caller's own values
 }
 
 // relayJSON rehydrates and writes a non-streamed answer. It returns the

@@ -129,6 +129,8 @@ func (c *Console) action(r *http.Request, action, target, detail, data string) s
 
 // note records an action that changes nothing, such as a check of the
 // ledger or a refused sign-in: when the record fails, it is logged.
+//
+//lint:ignore U1000 the ledger check and single sign-on use it; they are in the Enterprise build
 func (c *Console) note(ctx context.Context, a store.AdminAction) {
 	if err := c.Config.RecordAdmin(ctx, a); err != nil && c.Logf != nil {
 		c.Logf("admin: could not record %s %s: %v", a.Action, a.Target, err)
