@@ -550,6 +550,16 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, family ingress.F
 		w.Header().Set("X-KyGate-Prompt-Cache", "marked "+strings.Join(sc.markers, ","))
 	}
 
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		// The provider refused KyGate's key, not the caller's. Its body can
+		// quote part of that key (OpenAI shows its last characters) and is
+		// not inspected, so the caller never sees it; the event keeps the
+		// status and the provider's error type and code, never its message.
+		ev.Reason = fmt.Sprintf("the provider answered %d", resp.StatusCode) + providerErrorKind(resp.Body)
+		g.Metrics.Add("kygate_upstream_failures_total", 1, "provider", target.Provider)
+		sc.fail(502, "error", "upstream_credentials", fmt.Sprintf("The model provider refused the credentials KyGate uses for it (HTTP %d). An administrator needs to check the provider key in KyGate. (request %s)", resp.StatusCode, ev.ID))
+		return
+	}
 	if resp.StatusCode >= 400 {
 		ev.Outcome = "error"
 		if resp.StatusCode < 500 && resp.StatusCode != 429 {

@@ -912,7 +912,7 @@ The master key protects the stored provider keys and the cache entries. On a sin
 | Event delivery (the database) | Events queue in the disk spool; a full spool follows the audit policy |
 | A SIEM destination (Enterprise) | Its records wait in the ledger; it is retried with a growing delay and catches up from its cursor. Requests are never slowed |
 | One provider | Retry with backoff, then the fallback chain, before the first byte. A mid-stream failure ends the stream with an error event |
-| One provider key is rate-limited or rejected | The next key for the same provider is tried, before the first byte. With no key left, the provider's error is returned. The console shows the state of the key |
+| One provider key is rate-limited or rejected | The next key for the same provider is tried, before the first byte. With no key left, a rate limit returns the provider's error; a rejected key (401 or 403) returns 502 with KyGate's own message, because the provider's can quote part of the key. The event records the provider's error type and code. The console shows the state of the key |
 | A provider or local server answers with a redirect | KyGate does not follow it: a redirect would take the key, and with 307 or 308 the prompt, to the address it names. The connection is marked in error and the next key is tried, before the first byte; with no key left, the caller gets 502. Set the base URL to the address that answers, for example `https://` when `http://` redirects there |
 | Local model pool full | A short queue, then overflow to an external tier. Restricted data waits or is refused |
 
