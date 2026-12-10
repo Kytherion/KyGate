@@ -112,7 +112,7 @@ The state is `running, ready`, `running, not ready` with the reason, or `stopped
 ```text
 cd deploy/compose/solo
 export ANTHROPIC_API_KEY=...     # and, or, OPENAI_API_KEY
-docker compose up -d             # build and start
+docker compose up -d             # pull (or build) and start
 docker compose logs kygate       # the first start prints the virtual key and the admin token here, once
 docker compose ps                # is it running?
 docker compose stop              # stop; 'docker compose start' starts it again
@@ -120,6 +120,28 @@ docker compose down              # remove the container; the data volume is kept
 ```
 
 The data directory is the volume `kygate-data`, so a container does not share the data of a KyGate started on the host. A volume created before 2026-11-17 by the earlier image may belong to root, and the gateway then stops at start with "unable to open database file": remove it with `docker compose down -v`. Both ports are published on the local machine only. The management commands run inside the container, for example `docker compose exec kygate kygate key create alice` and `docker compose exec kygate kygate admin-token reset`.
+
+The image is `ghcr.io/kytherion/kygate:VERSION`, signed, when that version is published; otherwise, as in a checkout between releases, compose builds it from the source. `docker compose up -d --build` builds from the checkout even when the version is published.
+
+### Verifying a release
+
+A release on GitHub holds the binaries (`kygate_VERSION_OS_ARCH.tar.gz`, `.zip` for Windows; Linux, macOS, and Windows, amd64 and arm64), a bill of materials for each binary (SPDX, `.spdx.json`), `SHA256SUMS`, and its signature `SHA256SUMS.sigstore.json`. The images, for amd64 and arm64, are `ghcr.io/kytherion/kygate:VERSION`, `ghcr.io/kytherion/kygate-guard:VERSION` (recognizers only), and `ghcr.io/kytherion/kygate-guard:VERSION-ml` (with the ML software); each carries its bill of materials and build provenance. Signatures are keyless (Sigstore): the certificate names KyGate's release workflow and the tag, so there is no key to fetch. With [cosign](https://github.com/sigstore/cosign):
+
+```text
+V=0.1.3
+ID="https://github.com/Kytherion/KyGate/.github/workflows/release.yml@refs/tags/v$V"
+ISSUER=https://token.actions.githubusercontent.com
+
+# A download: the signature of the checksums, then the checksums of the files
+cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+
+# An image (it prints the digest to pin it by), and its bill of materials
+cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" ghcr.io/kytherion/kygate:$V
+docker buildx imagetools inspect ghcr.io/kytherion/kygate:$V --format '{{json .SBOM}}'
+```
+
+To run exactly what you checked, pin the image by digest: `image: ghcr.io/kytherion/kygate:0.1.3@sha256:...` in a compose file, `--set image.tag=0.1.3@sha256:...` with Helm. The other images in the compose files and the chart's `dev` stores are pinned by digest already. Binaries are built with the Go version on the `toolchain` line of `go.mod`; the Guard's image installs the exact dependency versions in `guard/requirements.lock` (`requirements-ml.lock` for `-ml`), each checked against its hash.
 
 ## Keys and tokens
 
@@ -286,7 +308,7 @@ threats:
 |---|---|
 | In two terminals | `guard/.venv/Scripts/kygate-guard --listen 127.0.0.1:4002 --recognizers names.json`, then `kygate serve --guard 127.0.0.1:4002` |
 | In the background | `kygate service install --guard-exe guard/.venv/Scripts/kygate-guard.exe --guard-args "--recognizers C:\\path\\names.json"`. The service runs and supervises both; `kygate service status` shows a Guard line. The Guard listens on `127.0.0.1:4002` unless `--guard-listen` says otherwise |
-| In a container | `KYGATE_GUARD=guard:4002 docker compose --profile guard up -d` in `deploy/compose/solo`, over mutual TLS with certificates the file makes. For ML detection, build with `KYGATE_GUARD_EXTRAS=ml docker compose --profile guard build guard`, then pull the default pack once into the `kygate-models` volume: `docker compose --profile guard run --rm guard models pull` (add `personal-data` for that add-on) |
+| In a container | `KYGATE_GUARD=guard:4002 docker compose --profile guard up -d` in `deploy/compose/solo`, over mutual TLS with certificates the file makes. For ML detection, use the image with the ML software: put `KYGATE_GUARD_EXTRAS=ml` in a `.env` file next to the compose file (every compose command must see it; it picks the `-ml` image, or builds it), then pull the default pack once into the `kygate-models` volume: `docker compose --profile guard run --rm guard models pull` (add `personal-data` for that add-on) |
 
 **What KyGate does with it:**
 
@@ -667,10 +689,9 @@ The chart in [deploy/helm/kygate](../deploy/helm/kygate) runs the Enterprise lay
 
 Pods run as non-root users with a read-only root filesystem, no capabilities, and the runtime's seccomp profile. Probes: `/healthz` and `/readyz` on the gateways, `/healthz` on the console's port; a startup probe gives a starting pod time to wait for PostgreSQL (up to two minutes) and for the control process.
 
-**Try it** (any cluster; kind works):
+**Try it** (any cluster; kind works). The chart pulls the signed images from `ghcr.io/kytherion` ([Verifying a release](#verifying-a-release)); for a version not published yet, build them from the checkout under those names and load or push them first: `docker build -t ghcr.io/kytherion/kygate:0.1.2 .` and `docker build -t ghcr.io/kytherion/kygate-guard:0.1.2 guard/`.
 
 ```text
-docker build -t kygate:0.1.2 . && docker build -t kygate-guard:0.1.2 guard/   # then load or push them
 kubectl create namespace kygate
 kubectl -n kygate create secret generic kygate-providers --from-literal=OPENAI_API_KEY=sk-...
 helm install kygate deploy/helm/kygate -n kygate --set dev.enabled=true --set providers.envFromSecrets={kygate-providers}
@@ -682,7 +703,7 @@ kubectl -n kygate logs deploy/kygate-control | grep -E 'Virtual key|Admin token'
 1. **Stores:** a Secret with `KYGATE_DATABASE_URL` (PostgreSQL), `KYGATE_COUNTERS_URL` (Valkey, `noeviction`, persistent), and `KYGATE_CACHE_URL` (another Valkey, `allkeys-lru`); `stores.existingSecret` names it.
 2. **Master key:** every pod needs the same one. In the Community edition, store 32 random bytes, base64, as `KYGATE_MASTER_KEY` in a Secret (`masterKey.existingSecret`, `masterKey.secretKey: KYGATE_MASTER_KEY`). In the Enterprise edition, make it wrapped, once, from a workstation that can reach the key-management service: `kygate master-key new --kms URI` prints a line to store as `KYGATE_MASTER_KEY_WRAPPED` in a Secret (`masterKey.existingSecret`, `masterKey.secretKey: KYGATE_MASTER_KEY_WRAPPED`). The pods unwrap it with their own identity: set `extraEnv.KYGATE_KMS` to how they log in, for example `hashivault://kygate?auth=kubernetes&role=kygate` with `kms.vaultAddr`, or a cloud's workload identity through `serviceAccount.annotations`. `KYGATE_KMS` at start overrides the login recorded in the wrapped key; it must name the same key.
 3. **Provider keys:** Secrets in `providers.envFromSecrets`, or stored from the console.
-4. **The Guard:** `guard.enabled: true`. Mutual TLS is on by default, with certificates the chart generates once and keeps across upgrades; or `guard.tls.existingSecret` names a Secret with `ca.crt`, `tls.crt`, `tls.key` (the Guard's, for the service's DNS names) and `client.crt`, `client.key` (the gateways'), from cert-manager for example. Recognizers go in `guard.recognizers` (JSON text); model packs come from a volume where `kygate-guard models pull` put them (`guard.models.existingClaim`). Nothing is downloaded at start.
+4. **The Guard:** `guard.enabled: true`. Mutual TLS is on by default, with certificates the chart generates once and keeps across upgrades; or `guard.tls.existingSecret` names a Secret with `ca.crt`, `tls.crt`, `tls.key` (the Guard's, for the service's DNS names) and `client.crt`, `client.key` (the gateways'), from cert-manager for example. Recognizers go in `guard.recognizers` (JSON text); model packs come from a volume where `kygate-guard models pull` put them (`guard.models.existingClaim`). Nothing is downloaded at start. The image with the ML software is the `-ml` one: `guard.image.tag: 0.1.2-ml`.
 5. **Autoscaling** uses CPU and needs metrics-server.
 6. **Ingress:** `gateway.ingress` with buffering off for streams (the nginx annotations are the defaults); the console on its own host through `control.ingress`, or kept internal.
 

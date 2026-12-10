@@ -1,0 +1,3 @@
+# The Guard package's build backend (pyproject.toml, [build-system]), locked
+# with the runtime dependencies so that an image installs nothing unhashed.
+setuptools>=69

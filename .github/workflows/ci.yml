@@ -11,7 +11,7 @@ jobs:
       # The PostgreSQL driver's tests (the Team and Enterprise database) skip
       # without KYGATE_TEST_POSTGRES_URL. The version is the deployments'.
       postgres:
-        image: postgres:17-alpine
+        image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
         env:
           POSTGRES_PASSWORD: test
         ports:
@@ -136,7 +136,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install the Guard
-        run: pip install "./guard[test]"
+        # The locked dependencies, each checked against its hash, as the image
+        # installs them; then the Guard itself, and pytest.
+        run: |
+          pip install --require-hashes -r guard/requirements.lock
+          pip install --no-deps --no-build-isolation ./guard
+          pip install pytest
       - name: Guard tests
         # The Guard against its gRPC contract: byte offsets, readiness, recognizers.
         run: cd guard && pytest -q

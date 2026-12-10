@@ -78,7 +78,9 @@ With ML detection (optional):
 | `--no-models` | off | Load no model pack, even if some are installed: recognizers only |
 | `--workers N` | `4` | Requests handled at the same time |
 
-Once the Guard runs, the policy decides which of its types to act on: `kygate policy enable --list`, then `kygate policy enable TYPE...` (or `PROMPT_INJECTION` for the threat). How to connect it to KyGate, the recognizers file format, the data types, and the measured quality: [docs/deployment.md](../docs/deployment.md#the-guard). The container image: `docker build -t kygate-guard:0.1.2 .`, or `--build-arg EXTRAS=ml` for ML detection; packs are mounted on `/models`.
+Once the Guard runs, the policy decides which of its types to act on: `kygate policy enable --list`, then `kygate policy enable TYPE...` (or `PROMPT_INJECTION` for the threat). How to connect it to KyGate, the recognizers file format, the data types, and the measured quality: [docs/deployment.md](../docs/deployment.md#the-guard). The container image: `ghcr.io/kytherion/kygate-guard:VERSION` (recognizers) or `VERSION-ml` (ML detection), signed; or build it: `docker build -t kygate-guard:0.1.2 .`, with `--build-arg EXTRAS=ml` for ML detection. Packs are mounted on `/models`.
+
+**Locked dependencies.** The image installs the exact versions in `requirements.lock` (`requirements-ml.lock` with `EXTRAS=ml`), each checked against its hash, the build backend included (`requirements-build.in`); CI tests the same set. `pyproject.toml` keeps ranges for installs from source; its floors are those of the generated code in `kygate_guard/pb`. After changing a dependency, or to take newer versions, regenerate both files with [uv](https://docs.astral.sh/uv/), using the command at the top of each (add `--upgrade` to take newer versions), then run the tests with each set.
 
 ## Adding a model
 

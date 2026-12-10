@@ -9,12 +9,16 @@
 # Point clients at http://localhost:4000/v1 (OpenAI SDKs) or
 # http://localhost:4000 (Anthropic SDKs). The console is http://localhost:4001.
 # Both ports are published on the loopback interface only.
+#
+# Images: the signed ones from ghcr.io/kytherion when this version is
+# published; otherwise compose builds them from this checkout. To build from
+# the checkout anyway: docker compose up -d --build
 
 services:
   kygate:
     build:
       context: ../../..
-    image: kygate:0.1.2
+    image: ghcr.io/kytherion/kygate:0.1.2
     restart: unless-stopped
     ports:
       - "127.0.0.1:4000:4000"
@@ -44,9 +48,11 @@ services:
   # Two levels: recognizers (a file of names and patterns), and model packs.
   #   Recognizers: put recognizers.json in ./guard/ next to this file, and
   #     uncomment the command and the ./guard volume below.
-  #   Models: build with the ML software, then pull a pack once into the
+  #   Models: the image with the ML software (the "-ml" image), chosen by
+  #     KYGATE_GUARD_EXTRAS=ml for every compose command: put that line in a
+  #     .env file next to this one. Then pull a pack once into the
   #     kygate-models volume (nothing is ever downloaded on its own):
-  #     KYGATE_GUARD_EXTRAS=ml docker compose --profile guard build guard
+  #     echo KYGATE_GUARD_EXTRAS=ml >> .env
   #     docker compose --profile guard run --rm guard models pull                 # the default pack
   #     docker compose --profile guard run --rm guard models pull personal-data   # an add-on, if needed
   guard:
@@ -55,7 +61,7 @@ services:
       context: ../../../guard
       args:
         EXTRAS: ${KYGATE_GUARD_EXTRAS:-}
-    image: kygate-guard:0.1.2
+    image: ghcr.io/kytherion/kygate-guard:0.1.2${KYGATE_GUARD_EXTRAS:+-ml}
     restart: unless-stopped
     # Mutual TLS with KyGate. For recognizers, add "--recognizers", "/config/recognizers.json".
     command: ["--tls-cert", "/tls/guard.crt", "--tls-key", "/tls/guard.key", "--tls-client-ca", "/tls/ca.crt"]
@@ -72,7 +78,7 @@ services:
   # as 10002, KyGate as 10001). New ones: remove the guard-tls volume.
   guard-tls:
     profiles: ["guard"]
-    image: kygate:0.1.2
+    image: ghcr.io/kytherion/kygate:0.1.2
     user: "0"
     entrypoint: ["/bin/sh", "-c"]
     command: ["kygate guard certs --out /tls --host guard && chown 10002 /tls/guard.key && chown 10001 /tls/gateway.key"]

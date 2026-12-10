@@ -795,7 +795,7 @@ Very large fleets often add more infrastructure. KyGate leaves room for it, but 
 | The console or the admin API is reached by the wrong person | Its own port, apart from the model API; local-only by default in Solo; an admin token from the first start, then single sign-on and roles; read-only without sign-on; it shows metadata, never values or provider keys |
 | Logs and telemetry become the leak | Metadata-only events; optional masked capture; no text in traces or metrics |
 | Stored embeddings reveal prompts | Embeddings are computed on masked text; the index is encrypted, filtered per organization, and expiring |
-| A component or dependency is compromised | Mutual TLS and least privilege between roles; models and images pinned by digest; signed releases with a bill of materials |
+| A component or dependency is compromised | Mutual TLS and least privilege between roles; models and images pinned by digest; the Go toolchain pinned and the Guard's dependencies locked with their hashes; signed releases (binaries and images) with a bill of materials and build provenance |
 | Users bypass the gateway | Provider keys exist only in KyGate; network egress rules, described in the deployment guide |
 | Overload and abuse | Size limits, concurrency caps, per-key limits, a deadline on every internal call |
 

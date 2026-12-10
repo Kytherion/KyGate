@@ -5,7 +5,7 @@
 # adds single-instance ones in the cluster, for trying KyGate only.
 
 image:
-  repository: kygate
+  repository: ghcr.io/kytherion/kygate   # signed releases; or your own registry
   tag: ""                 # default: the chart's appVersion
   pullPolicy: IfNotPresent
 imagePullSecrets: []
@@ -101,8 +101,8 @@ control:
 guard:
   enabled: false
   image:
-    repository: kygate-guard
-    tag: ""
+    repository: ghcr.io/kytherion/kygate-guard
+    tag: ""               # default: the chart's appVersion, recognizers only; add "-ml" for ML detection (0.1.2-ml)
     pullPolicy: IfNotPresent
   replicas: 2
   autoscaling:
@@ -135,9 +135,9 @@ guard:
 dev:
   enabled: false
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
   valkey:
-    image: valkey/valkey:8-alpine
+    image: valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
     cacheMemory: 256mb
 
 nodeSelector: {}

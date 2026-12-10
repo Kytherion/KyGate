@@ -9,13 +9,18 @@
 # (Anthropic SDKs); the console is http://localhost:4001. Both are published on
 # the loopback interface only.
 #
+# Images: the signed ones from ghcr.io/kytherion when this version is
+# published; otherwise compose builds them from this checkout. To build from
+# the checkout anyway: docker compose up -d --build. The other images are
+# pinned by digest.
+#
 # Coming from Solo: copy the old installation into PostgreSQL first, with the
 # same master key:  kygate store copy --to postgres://... --data-dir OLD_DIR
 
 x-kygate: &kygate
   build:
     context: ../../..
-  image: kygate:0.1.2
+  image: ghcr.io/kytherion/kygate:0.1.2
   restart: unless-stopped
   stop_grace_period: 40s   # open streams get 30 seconds to finish
   environment: &env
@@ -85,7 +90,7 @@ services:
 
   # One address for clients, spread over the two gateways.
   caddy:
-    image: caddy:2.10-alpine
+    image: caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
     restart: unless-stopped
     ports:
       - "127.0.0.1:${KYGATE_PORT:-4000}:4000"
@@ -94,7 +99,7 @@ services:
     depends_on: [gateway1, gateway2]
 
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
     restart: unless-stopped
     environment:
       POSTGRES_USER: kygate
@@ -110,7 +115,7 @@ services:
 
   # Budget and rate counters: never evicted, written to disk.
   valkey-counters:
-    image: valkey/valkey:8-alpine
+    image: valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
     restart: unless-stopped
     command: ["valkey-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     volumes:
@@ -118,7 +123,7 @@ services:
 
   # The exact cache: the least recently used entries go when it is full.
   valkey-cache:
-    image: valkey/valkey:8-alpine
+    image: valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
     restart: unless-stopped
     command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "${KYGATE_CACHE_MEMORY:-1gb}", "--maxmemory-policy", "allkeys-lru"]
 
@@ -129,7 +134,7 @@ services:
       context: ../../../guard
       args:
         EXTRAS: ${KYGATE_GUARD_EXTRAS:-}
-    image: kygate-guard:0.1.2
+    image: ghcr.io/kytherion/kygate-guard:0.1.2${KYGATE_GUARD_EXTRAS:+-ml}
     restart: unless-stopped
     command: ["--tls-cert", "/tls/guard.crt", "--tls-key", "/tls/guard.key", "--tls-client-ca", "/tls/ca.crt"]
     volumes:
@@ -139,7 +144,7 @@ services:
       guard-tls: { condition: service_completed_successfully }
   guard2:
     profiles: ["guard"]
-    image: kygate-guard:0.1.2
+    image: ghcr.io/kytherion/kygate-guard:0.1.2${KYGATE_GUARD_EXTRAS:+-ml}
     restart: unless-stopped
     command: ["--tls-cert", "/tls/guard.crt", "--tls-key", "/tls/guard.key", "--tls-client-ca", "/tls/ca.crt"]
     volumes:
@@ -154,7 +159,7 @@ services:
   # as 10002, KyGate as 10001). New ones: remove the guard-tls volume.
   guard-tls:
     profiles: ["guard"]
-    image: kygate:0.1.2
+    image: ghcr.io/kytherion/kygate:0.1.2
     user: "0"
     entrypoint: ["/bin/sh", "-c"]
     command: ["kygate guard certs --out /tls --host guard1,guard2 && chown 10002 /tls/guard.key && chown 10001 /tls/gateway.key"]
