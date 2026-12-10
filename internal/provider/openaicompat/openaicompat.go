@@ -42,6 +42,12 @@ func list(ctx context.Context, client *http.Client, c *provider.Connection) ([]s
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		// A redirect, which the client does not follow, or an error: the
+		// last list stays.
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+		return nil, fmt.Errorf("the model list of %s answered %d", c.Name, resp.StatusCode)
+	}
 	var body struct {
 		Data []struct {
 			ID string `json:"id"`

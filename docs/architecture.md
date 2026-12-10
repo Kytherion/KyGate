@@ -735,6 +735,7 @@ The conclusion is that 100,000 users is not a raw-throughput problem. A handful 
 | Event delivery (the database) | Events queue in the disk spool; a full spool follows the audit policy |
 | One provider | Retry with backoff, then the fallback chain, before the first byte. A failure in mid-stream ends the stream with an error event |
 | One provider key is rate-limited or rejected | The next key for the same provider is tried, before the first byte. With no key left, the provider's error is returned. The console shows the state of the key |
+| A provider or local server answers with a redirect | Not followed: a redirect would take the key, and with 307 or 308 the prompt, to the address it names. The connection is marked in error and the next key is tried, before the first byte; with no key left, 502 |
 | Local model pool full | A short queue, then overflow to an external tier. Restricted data waits or is refused |
 
 ### 5.5 Latency budget

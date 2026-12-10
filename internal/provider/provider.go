@@ -144,6 +144,11 @@ func (c *Connection) record(status int, err error) {
 		c.state, c.lastError = "rejected", "the provider rejected this key"
 		c.failures++
 		c.coolUntil = time.Now().Add(60 * time.Second)
+	case redirect(status):
+		// A wrong base URL, as a rule: it stays wrong for a while.
+		c.state, c.lastError = "error", fmt.Sprintf("the provider answered %d, a redirect, which KyGate does not follow: check the base URL", status)
+		c.failures++
+		c.coolUntil = time.Now().Add(60 * time.Second)
 	case status >= 500:
 		c.state, c.lastError = "error", fmt.Sprintf("provider error %d", status)
 		c.failures++
@@ -321,7 +326,8 @@ type Client struct {
 	Registry *Registry
 }
 
-// NewClient returns a client with timeouts suited to long model answers.
+// NewClient returns a client with timeouts suited to long model answers. It
+// follows no redirect (noRedirect).
 func NewClient(reg *Registry) *Client {
 	tr := &http.Transport{
 		Proxy:             http.ProxyFromEnvironment,
@@ -340,8 +346,18 @@ func NewClient(reg *Registry) *Client {
 		ResponseHeaderTimeout: 10 * time.Minute,
 		DisableCompression:    true,
 	}
-	return &Client{HTTP: &http.Client{Transport: tr}, Registry: reg}
+	return &Client{HTTP: &http.Client{Transport: tr, CheckRedirect: noRedirect}, Registry: reg}
 }
+
+// noRedirect stops at a redirect and hands it back as the answer. Following
+// one would send the connection's key to the address it names: Go drops
+// Authorization on a redirect to another host but keeps x-api-key, and a 307
+// or 308 sends the prompt again. A connection's base URL says where its calls
+// go; nothing a provider answers changes that.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// redirect reports a 3xx status: never followed, and never an answer.
+func redirect(status int) bool { return status >= 300 && status < 400 }
 
 // retryable statuses move on to the next connection before the first byte.
 func retryable(status int) bool {
@@ -394,6 +410,14 @@ func (c *Client) Do(ctx context.Context, pool []*Connection, call Call) (*http.R
 			continue
 		}
 		conn.record(resp.StatusCode, nil)
+		if redirect(resp.StatusCode) {
+			// Not an answer: the next connection is tried, as when one is
+			// unreachable, and the caller never sees the address.
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			lastErr, lastConn = fmt.Errorf("%s answered %d, a redirect, which KyGate does not follow", conn.Name, resp.StatusCode), conn
+			continue
+		}
 		if retryable(resp.StatusCode) && i < len(order)-1 {
 			if lastResp != nil {
 				lastResp.Body.Close()
