@@ -832,9 +832,9 @@ kygate/
 ├── guard/                   # the Python ML service
 │   ├── kygate_guard/
 │   │   ├── server.py        # gRPC server
-│   │   ├── detectors/       # personal data, prompt injection
+│   │   ├── detectors/       # personal-data recognizers (models, prompt injection included, run from packs in runtime/)
 │   │   ├── embeddings/      # embedding and reranking models
-│   │   └── runtime/         # model loading, batching, warm-up
+│   │   └── runtime/         # model-pack runtimes; loading, batching, warm-up
 │   └── pyproject.toml
 ├── web/                     # the console: reports and administration
 ├── deploy/

@@ -19,7 +19,7 @@ The contract is [api/proto/guard/v1/guard.proto](../api/proto/guard/v1/guard.pro
 | Path | Contents |
 |---|---|
 | `kygate_guard/server.py` | gRPC server |
-| `kygate_guard/detectors/` | `base.py`: findings and the conversion to UTF-8 byte offsets. `personal_data.py`: recognizers now, ML detection next. `prompt_injection.py`: still empty; injection is detected by a model pack (`runtime/onnx_seq.py`) |
+| `kygate_guard/detectors/` | `base.py`: findings and the conversion to UTF-8 byte offsets. `personal_data.py`: recognizers now, ML detection next. Prompt injection is detected by a model pack (`runtime/onnx_seq.py`), not here |
 | `kygate_guard/pb/` | Code generated from the contract. Do not edit |
 | `tests/` | The Guard against its contract, over a real gRPC connection; packs; and the quality gates of the personal-data and prompt-injection packs, each of which runs when its pack is installed |
 | `kygate_guard/embeddings/` | Embedding and reranking models. Empty files: not built yet |
