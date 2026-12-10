@@ -154,7 +154,10 @@ func (c *Connection) record(status int, err error) {
 		c.failures++
 		c.coolUntil = time.Now().Add(3 * time.Second)
 	default:
+		// An answer ends a cool-down: the key works again, and the
+		// conversations pinned to it go back to it.
 		c.state, c.lastError = "ok", ""
+		c.coolUntil = time.Time{}
 	}
 }
 
